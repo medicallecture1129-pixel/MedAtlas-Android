@@ -169,9 +169,11 @@ class MainActivity : Activity() {
             }
         }
         web.addJavascriptInterface(object {
-            @JavascriptInterface fun openVideo(id: String, title: String) {
-                runOnUiThread { openNativePlayer(id, title) }
+            @JavascriptInterface fun openVideo(id: String, title: String, playlist: String) {
+                runOnUiThread { openNativePlayer(id, title, playlist) }
             }
+            @JavascriptInterface fun isCompleted(id: String): Boolean =
+                VideoStore.isCompleted(this@MainActivity, id)
             // Class page খুললেই stream URL background-এ বের করে রাখা —
             // play চাপ দিলে সাথে সাথে চলবে, loading-এ অপেক্ষা নয়।
             @JavascriptInterface fun preloadVideo(id: String) {
@@ -193,10 +195,11 @@ class MainActivity : Activity() {
         return null
     }
 
-    private fun openNativePlayer(id: String, title: String = "") {
+    private fun openNativePlayer(id: String, title: String = "", playlist: String = "[]") {
         StreamCache.preload(id)
         startActivity(Intent(this, PlayerActivity::class.java)
-            .putExtra("videoId", id).putExtra("title", title))
+            .putExtra("videoId", id).putExtra("title", title)
+            .putExtra("playlist", playlist))
     }
 
     private fun injectVideoHook(view: WebView) {
@@ -229,9 +232,24 @@ class MainActivity : Activity() {
             btn.style.cssText = 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:68px;height:68px;border-radius:50%;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;pointer-events:none;';
             btn.innerHTML = '<svg width="40" height="40" viewBox="0 0 24 24" fill="#fff"><path d="M8 5v14l11-7z"/></svg>';
             box.appendChild(btn);
+            try {
+              if (MedAtlasApp.isCompleted(id)) {
+                var done = document.createElement('div');
+                done.textContent = '✓ সম্পন্ন';
+                done.style.cssText = 'position:absolute;left:10px;top:10px;background:rgba(20,83,45,.92);color:#fff;font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;pointer-events:none;';
+                box.appendChild(done);
+              }
+            } catch(e) {}
             box.onclick = function(e){
               e.preventDefault(); e.stopPropagation();
-              try { MedAtlasApp.openVideo(id, title); } catch(err) {}
+              try {
+                var items = [];
+                document.querySelectorAll('[data-medatlas-thumb]').forEach(function(el){
+                  var img = el.querySelector('img');
+                  items.push({id: el.dataset.medatlasThumb, title: img ? (img.alt || '') : ''});
+                });
+                MedAtlasApp.openVideo(id, title, JSON.stringify(items));
+              } catch(err) {}
             };
             if (f.parentNode) f.parentNode.replaceChild(box, f);
           }

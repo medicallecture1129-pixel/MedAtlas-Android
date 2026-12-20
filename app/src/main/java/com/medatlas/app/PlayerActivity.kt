@@ -2,6 +2,11 @@ package com.medatlas.app
 
 import android.app.Activity
 import android.app.Dialog
+import android.app.PictureInPictureParams
+import android.content.Context
+import android.content.res.Configuration
+import android.media.AudioManager
+import android.util.Rational
 import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -15,6 +20,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -29,6 +35,8 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -42,6 +50,7 @@ import androidx.media3.ui.PlayerView
  * Portrait: video উপরে 16:9, নিচে title (মাঝখানে বিশাল কালো নয়)।
  * Fullscreen button: landscape + immersive।
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlayerActivity : Activity() {
     private var player: ExoPlayer? = null
     private lateinit var videoBox: FrameLayout
@@ -66,6 +75,12 @@ class PlayerActivity : Activity() {
     private var seeking = false
     private var isLandscape = false
     private var retriedFresh = false
+    private var playlist: List<Pair<String,String>> = emptyList()
+    private var saveCounter = 0
+    private lateinit var belowActions: LinearLayout
+    private lateinit var bookmarkBox: LinearLayout
+    private lateinit var completedText: TextView
+    private lateinit var gestureLabel: TextView
     private val handler = Handler(Looper.getMainLooper())
     private val hideRunnable = Runnable { if (player?.isPlaying == true) setControls(false) }
     private val tick = object : Runnable {
@@ -79,6 +94,13 @@ class PlayerActivity : Activity() {
         window.navigationBarColor = Color.BLACK
         videoId = intent.getStringExtra("videoId") ?: run { finish(); return }
         val passedTitle = intent.getStringExtra("title") ?: ""
+        playlist = try {
+            val arr = org.json.JSONArray(intent.getStringExtra("playlist") ?: "[]")
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                o.getString("id") to o.optString("title")
+            }
+        } catch (_: Exception) { emptyList() }
 
         val root = FrameLayout(this); root.setBackgroundColor(Color.BLACK)
 
@@ -99,27 +121,60 @@ class PlayerActivity : Activity() {
         val gesture = View(this); gesture.layoutParams = FrameLayout.LayoutParams(-1, -1)
         videoBox.addView(gesture)
         var lastTapTime = 0L
+        var downX = 0f; var downY = 0f; var swiping = false
+        var startBrightness = 0.5f; var startVolume = 0
+        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         gesture.setOnTouchListener { v, e ->
-            if (e.action == MotionEvent.ACTION_UP) {
-                val now = System.currentTimeMillis()
-                if (now - lastTapTime < 300) {
-                    val p = player
-                    if (p != null && p.duration > 0) {
-                        if (e.x > v.width / 2) {
-                            p.seekTo(minOf(p.duration, p.currentPosition + 10_000))
-                            showSeekFeedback(true)
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.x; downY = e.y; swiping = false
+                    val lp = window.attributes
+                    startBrightness = if (lp.screenBrightness < 0) 0.5f else lp.screenBrightness
+                    startVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = downY - e.y
+                    if (!swiping && kotlin.math.abs(dy) > dp(24) &&
+                        kotlin.math.abs(dy) > kotlin.math.abs(e.x - downX)) swiping = true
+                    if (swiping) {
+                        val frac = dy / v.height.coerceAtLeast(1)
+                        if (downX < v.width / 2) {
+                            val b = (startBrightness + frac).coerceIn(0.01f, 1f)
+                            val lp = window.attributes; lp.screenBrightness = b
+                            window.attributes = lp
+                            showGestureLabel("☀ ${(b * 100).toInt()}%")
                         } else {
-                            p.seekTo(maxOf(0, p.currentPosition - 10_000))
-                            showSeekFeedback(false)
+                            val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                            val vol = (startVolume + frac * max).toInt().coerceIn(0, max)
+                            audio.setStreamVolume(AudioManager.STREAM_MUSIC, vol, 0)
+                            showGestureLabel("🔊 ${(vol * 100 / max.coerceAtLeast(1))}%")
                         }
-                        updateProgress()
                     }
-                    lastTapTime = 0
-                } else {
-                    lastTapTime = now
-                    handler.postDelayed({
-                        if (lastTapTime == now) setControls(controls.visibility != View.VISIBLE)
-                    }, 300)
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (swiping) { hideGestureLabel() }
+                    else {
+                        val now = System.currentTimeMillis()
+                        if (now - lastTapTime < 300) {
+                            val pl = player
+                            if (pl != null && pl.duration > 0) {
+                                if (e.x > v.width / 2) {
+                                    pl.seekTo(minOf(pl.duration, pl.currentPosition + 10_000))
+                                    showSeekFeedback(true)
+                                } else {
+                                    pl.seekTo(maxOf(0, pl.currentPosition - 10_000))
+                                    showSeekFeedback(false)
+                                }
+                                updateProgress()
+                            }
+                            lastTapTime = 0
+                        } else {
+                            lastTapTime = now
+                            handler.postDelayed({
+                                if (lastTapTime == now) setControls(controls.visibility != View.VISIBLE)
+                            }, 300)
+                        }
+                    }
                 }
             }
             true
@@ -132,6 +187,15 @@ class PlayerActivity : Activity() {
         seekFeedback.setBackgroundColor(Color.argb(90, 0, 0, 0))
         seekFeedback.visibility = View.GONE
         videoBox.addView(seekFeedback)
+        gestureLabel = TextView(this)
+        gestureLabel.setTextColor(Color.WHITE); gestureLabel.textSize = 16f
+        gestureLabel.typeface = Typeface.DEFAULT_BOLD
+        gestureLabel.setPadding(dp(16), dp(10), dp(16), dp(10))
+        val glBg = GradientDrawable(); glBg.cornerRadius = dp(20).toFloat()
+        glBg.setColor(Color.argb(170, 0, 0, 0)); gestureLabel.background = glBg
+        gestureLabel.visibility = View.GONE
+        gestureLabel.layoutParams = FrameLayout.LayoutParams(-2, -2, Gravity.CENTER)
+        videoBox.addView(gestureLabel)
 
         // ---- Controls overlay ----
         controls = FrameLayout(this); controls.layoutParams = FrameLayout.LayoutParams(-1, -1)
@@ -284,6 +348,36 @@ class PlayerActivity : Activity() {
         belowSub.setTextColor(Color.parseColor("#AAAAAA")); belowSub.textSize = 13f
         belowSub.setPadding(0, dp(6), 0, 0)
         belowBox.addView(belowSub)
+        completedText = TextView(this)
+        completedText.setTextColor(Color.parseColor("#22C55E")); completedText.textSize = 14f
+        completedText.typeface = Typeface.DEFAULT_BOLD
+        completedText.setPadding(0, dp(8), 0, 0)
+        completedText.visibility = View.GONE
+        belowBox.addView(completedText)
+        belowActions = LinearLayout(this); belowActions.orientation = LinearLayout.HORIZONTAL
+        belowActions.setPadding(0, dp(14), 0, dp(4))
+        fun actionBtn(iconRes: Int, label: String, onClick: () -> Unit): LinearLayout {
+            val col = LinearLayout(this); col.orientation = LinearLayout.VERTICAL
+            col.gravity = Gravity.CENTER
+            col.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            col.isClickable = true
+            val iv = ImageView(this); iv.setImageResource(iconRes)
+            iv.layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
+            col.addView(iv)
+            val tv = TextView(this); tv.text = label
+            tv.setTextColor(Color.WHITE); tv.textSize = 12f; tv.gravity = Gravity.CENTER
+            tv.setPadding(0, dp(4), 0, 0)
+            col.addView(tv)
+            col.setOnClickListener { onClick() }
+            return col
+        }
+        belowActions.addView(actionBtn(R.drawable.ic_bookmark, "Bookmark") { addBookmarkDialog() })
+        belowActions.addView(actionBtn(R.drawable.ic_pip, "PiP") { enterPip() })
+        belowActions.addView(actionBtn(R.drawable.ic_next, "Next class") { playNext(manual = true) })
+        belowBox.addView(belowActions)
+        bookmarkBox = LinearLayout(this); bookmarkBox.orientation = LinearLayout.VERTICAL
+        bookmarkBox.setPadding(0, dp(10), 0, 0)
+        belowBox.addView(bookmarkBox)
         root.addView(belowBox)
 
         setContentView(root)
@@ -294,7 +388,14 @@ class PlayerActivity : Activity() {
             if (w > 0 && h > 0 && (w != orr - ol || h != ob - ot)) applyLayout(w, h)
         }
 
-        player = ExoPlayer.Builder(this).build().also { p ->
+        val loadControl = DefaultLoadControl.Builder()
+            // সামনে অনেকটা buffer + পেছনে ৬০s রাখা: seek/quality বদলে loading কম
+            .setBufferDurationsMs(15_000, 120_000, 1_500, 3_000)
+            .setBackBuffer(60_000, true)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        player = ExoPlayer.Builder(this).setLoadControl(loadControl).build().also { p ->
+            p.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
             pv.player = p
             p.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -304,6 +405,11 @@ class PlayerActivity : Activity() {
                     spinner.visibility =
                         if (state == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
                     if (state == Player.STATE_READY) status.visibility = View.GONE
+                    if (state == Player.STATE_ENDED) {
+                        VideoStore.markCompleted(this@PlayerActivity, videoId)
+                        refreshCompleted()
+                        playNext(manual = false)
+                    }
                 }
                 override fun onPlayerError(error: PlaybackException) {
                     // Cached URL expire হলে একবার fresh URL এনে আবার চালাও
@@ -393,6 +499,11 @@ class PlayerActivity : Activity() {
 
     private fun updateProgress() {
         val p = player ?: return
+        if (p.duration > 0 && p.isPlaying && ++saveCounter >= 20) {
+            saveCounter = 0
+            VideoStore.savePosition(this, videoId, p.currentPosition, p.duration)
+            refreshCompleted()
+        }
         if (p.duration > 0) {
             if (!seeking) {
                 seek.progress = (p.currentPosition * 1000 / p.duration).toInt()
@@ -651,7 +762,8 @@ class PlayerActivity : Activity() {
     private fun play(q: Quality, keepPosition: Boolean) {
         val p = player ?: return
         currentQuality = q
-        val pos = if (keepPosition) p.currentPosition else 0L
+        val pos = if (keepPosition) p.currentPosition
+            else VideoStore.resumePosition(this, videoId)
         val wasPlaying = if (keepPosition) p.playWhenReady else true
         val factory = DefaultHttpDataSource.Factory()
             .setUserAgent(OkDownloader.UA).setAllowCrossProtocolRedirects(true)
@@ -661,15 +773,140 @@ class PlayerActivity : Activity() {
             vs, ProgressiveMediaSource.Factory(factory)
                 .createMediaSource(MediaItem.fromUri(Uri.parse(q.audioUrl))))
         else vs
-        p.setMediaSource(src); p.prepare()
-        if (pos > 0) p.seekTo(pos)
+        // start position সহ set: quality বদল/resume-এ আলাদা seek loading নেই
+        if (pos > 0) p.setMediaSource(src, pos) else p.setMediaSource(src)
+        p.prepare()
         p.playbackParameters = PlaybackParameters(speed)
         p.playWhenReady = wasPlaying
-        refreshPlayIcon()
+        refreshPlayIcon(); refreshCompleted(); refreshBookmarks()
+        // পরের class-এর stream আগেই তৈরি রাখা (autoplay/next instant)
+        nextItem()?.let { StreamCache.preload(it.first) }
         scheduleHide()
     }
 
-    override fun onStop() { super.onStop(); player?.pause() }
+    private fun showGestureLabel(text: String) {
+        gestureLabel.text = text; gestureLabel.visibility = View.VISIBLE
+    }
+    private fun hideGestureLabel() {
+        handler.postDelayed({ gestureLabel.visibility = View.GONE }, 600)
+    }
+
+    private fun refreshCompleted() {
+        if (!::completedText.isInitialized) return
+        val done = VideoStore.isCompleted(this, videoId)
+        completedText.text = "✓ সম্পন্ন"
+        completedText.visibility = if (done) View.VISIBLE else View.GONE
+    }
+
+    private fun refreshBookmarks() {
+        if (!::bookmarkBox.isInitialized) return
+        bookmarkBox.removeAllViews()
+        val list = VideoStore.bookmarks(this, videoId)
+        if (list.isEmpty()) return
+        val head = TextView(this); head.text = "Bookmarks"
+        head.setTextColor(Color.WHITE); head.textSize = 15f
+        head.typeface = Typeface.DEFAULT_BOLD
+        bookmarkBox.addView(head)
+        list.forEach { bm ->
+            val row = TextView(this)
+            row.text = "🔖 ${fmt(bm.posMs)}" + if (bm.note.isNotBlank()) "  ${bm.note}" else ""
+            row.setTextColor(Color.parseColor("#E5E7EB")); row.textSize = 14f
+            row.setPadding(dp(4), dp(10), dp(4), dp(10))
+            row.isClickable = true
+            row.setOnClickListener { player?.seekTo(bm.posMs); player?.play() }
+            row.setOnLongClickListener {
+                VideoStore.removeBookmark(this, videoId, bm.posMs)
+                refreshBookmarks(); toast("Bookmark মুছে গেছে"); true
+            }
+            bookmarkBox.addView(row)
+        }
+        val hint = TextView(this); hint.text = "Tap = ওই জায়গায় যাওয়া · Long press = মোছা"
+        hint.setTextColor(Color.parseColor("#888888")); hint.textSize = 11f
+        bookmarkBox.addView(hint)
+    }
+
+    private fun addBookmarkDialog() {
+        val p = player ?: return
+        val pos = p.currentPosition
+        sheet { container, dialog ->
+            sheetTitle(container, "Bookmark · ${fmt(pos)}")
+            val input = EditText(this)
+            input.hint = "Note লিখুন (না লিখলেও চলবে)"
+            input.setTextColor(Color.WHITE)
+            input.setHintTextColor(Color.parseColor("#888888"))
+            input.setPadding(dp(20), dp(10), dp(20), dp(10))
+            container.addView(input)
+            val save = TextView(this); save.text = "Save"
+            save.setTextColor(Color.parseColor("#22C55E")); save.textSize = 16f
+            save.typeface = Typeface.DEFAULT_BOLD
+            save.gravity = Gravity.END
+            save.setPadding(dp(20), dp(14), dp(20), dp(6))
+            save.isClickable = true
+            save.setOnClickListener {
+                VideoStore.addBookmark(this, videoId, pos, input.text.toString().trim())
+                dialog.dismiss(); refreshBookmarks(); toast("Bookmark save হয়েছে")
+            }
+            container.addView(save)
+        }
+    }
+
+    private fun nextItem(): Pair<String,String>? {
+        val idx = playlist.indexOfFirst { it.first == videoId }
+        return if (idx >= 0 && idx + 1 < playlist.size) playlist[idx + 1] else null
+    }
+
+    private fun playNext(manual: Boolean) {
+        val next = nextItem()
+        if (next == null) { if (manual) toast("এরপর আর class নেই এই page-এ"); return }
+        val p = player
+        if (p != null && p.duration > 0)
+            VideoStore.savePosition(this, videoId, p.currentPosition, p.duration)
+        videoId = next.first
+        currentQuality = null; qualities = emptyList(); retriedFresh = false
+        if (next.second.isNotBlank()) {
+            titleText.text = next.second; belowTitle.text = next.second
+        }
+        spinner.visibility = View.VISIBLE
+        toast("পরের class চলছে…")
+        load(keepPosition = false)
+    }
+
+    private fun enterPip() {
+        if (android.os.Build.VERSION.SDK_INT < 26) { toast("PiP এই ফোনে নেই"); return }
+        try {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9)).build()
+            enterPictureInPictureMode(params)
+        } catch (_: Exception) { toast("PiP চালু করা গেল না") }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (player?.isPlaying == true) enterPip()
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean, newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isInPictureInPictureMode) {
+            controls.visibility = View.GONE; belowBox.visibility = View.GONE
+            val lp = videoBox.layoutParams as FrameLayout.LayoutParams
+            lp.height = -1; videoBox.layoutParams = lp
+        } else {
+            controls.visibility = View.VISIBLE
+            applyLayout(resources.displayMetrics.widthPixels,
+                resources.displayMetrics.heightPixels)
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        val p = player
+        if (p != null && p.duration > 0)
+            VideoStore.savePosition(this, videoId, p.currentPosition, p.duration)
+        if (!isInPictureInPictureMode) p?.pause()
+    }
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         player?.release(); player = null
