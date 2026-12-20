@@ -43,7 +43,7 @@ class MainActivity : Activity() {
     private var wasPlayingOffscreen = false
     private var lastRect = intArrayOf(0, 0, 0, 0) // left, top, width, height (px)
     private var mainFrameFailed = false
-    private lateinit var downloadsBtn: Button
+    private lateinit var splashProgress: ProgressBar
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,40 +56,48 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         root.addView(web)
 
+        // আলাদা top progress bar নেই — splash-এর slider-ই progress
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
         progress.max = 100
-        progress.layoutParams = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 6, Gravity.TOP)
-        root.addView(progress)
+        progress.visibility = View.GONE
 
+        // Splash: শুধু logo মাঝখানে, অনেক নিচে MedAtlas নাম, তার
+        // নিচে progress slider — slider full (100%) মানেই load শেষ।
+        // আর কিছু নয় (Abd 2026-12-20)।
         splash = LinearLayout(this)
         splash.orientation = LinearLayout.VERTICAL
-        splash.gravity = Gravity.CENTER
+        splash.gravity = Gravity.CENTER_HORIZONTAL
         splash.setBackgroundColor(Color.parseColor("#020617"))
         splash.layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         val logo = ImageView(this)
         logo.setImageResource(R.drawable.splash_logo)
-        val logoSize = (140 * resources.displayMetrics.density).toInt()
-        logo.layoutParams = LinearLayout.LayoutParams(logoSize, logoSize)
+        val logoSize = dp(140)
+        logo.layoutParams = LinearLayout.LayoutParams(logoSize, logoSize).apply {
+            topMargin = dp(150) }
         logo.scaleType = ImageView.ScaleType.FIT_CENTER
         splash.addView(logo)
+        val spacer = View(this)
+        spacer.layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+        splash.addView(spacer)
         val title = TextView(this)
         title.text = "MedAtlas"
-        title.textSize = 34f
+        title.textSize = 30f
+        title.typeface = Typeface.DEFAULT_BOLD
         title.setTextColor(Color.WHITE)
         title.gravity = Gravity.CENTER
-        val sub = TextView(this)
-        sub.text = "লোড হচ্ছে…"
-        sub.textSize = 15f
-        sub.setTextColor(Color.parseColor("#94A3B8"))
-        sub.gravity = Gravity.CENTER
-        sub.setPadding(0, 24, 0, 0)
-        splash.addView(title); splash.addView(sub)
-        val splashDl = Button(this); splashDl.text = "⬇  Downloads (offline)"
-        splashDl.setOnClickListener { openDownloads() }
-        val sdlLp = LinearLayout.LayoutParams(-2, -2); sdlLp.topMargin = 48
-        splashDl.layoutParams = sdlLp; splash.addView(splashDl)
+        splash.addView(title)
+        splashProgress = ProgressBar(this, null,
+            android.R.attr.progressBarStyleHorizontal)
+        splashProgress.max = 100
+        splashProgress.progress = 0
+        splashProgress.progressTintList =
+            android.content.res.ColorStateList.valueOf(Color.parseColor("#22C55E"))
+        splashProgress.progressBackgroundTintList =
+            android.content.res.ColorStateList.valueOf(Color.parseColor("#1E293B"))
+        splashProgress.layoutParams = LinearLayout.LayoutParams(dp(220), dp(6)).apply {
+            topMargin = dp(18); bottomMargin = dp(64) }
+        splash.addView(splashProgress)
         root.addView(splash)
         // Offline screen: net না থাকলে website আসবে না, কিন্তু downloaded
         // class এখান থেকে সরাসরি চলবে (gear পর্যন্ত যাওয়ার দরকার নেই)
@@ -105,15 +113,15 @@ class MainActivity : Activity() {
         offLogo.layoutParams = LinearLayout.LayoutParams(dp(96), dp(96))
         offLogo.scaleType = ImageView.ScaleType.FIT_CENTER
         offline.addView(offLogo)
-        val offTitle = TextView(this); offTitle.text = "Internet নেই"
+        val offTitle = TextView(this); offTitle.text = "আপনার এখন internet নেই"
         offTitle.textSize = 26f; offTitle.setTextColor(Color.WHITE)
         offTitle.typeface = Typeface.DEFAULT_BOLD; offTitle.gravity = Gravity.CENTER
         offTitle.setPadding(0, dp(20), 0, 0)
         val offSub = TextView(this)
-        offSub.text = "Download করা class গুলো internet ছাড়াই এখান থেকে দেখা যাবে।"
+        offSub.text = "Download করা video গুলো দেখতে চাইলে এখানে চাপ দিন — Downloads page খুলে যাবে।"
         offSub.textSize = 15f; offSub.setTextColor(Color.parseColor("#94A3B8"))
         offSub.gravity = Gravity.CENTER; offSub.setPadding(0, dp(10), 0, 0)
-        val offDl = Button(this); offDl.text = "⬇  Downloads"
+        val offDl = Button(this); offDl.text = "⬇  Downloads দেখুন"
         offDl.textSize = 17f; offDl.typeface = Typeface.DEFAULT_BOLD
         offDl.setTextColor(Color.parseColor("#06130C")); offDl.isAllCaps = false
         val offDlBg = GradientDrawable(); offDlBg.cornerRadius = dp(999).toFloat()
@@ -132,24 +140,10 @@ class MainActivity : Activity() {
         offRetry.setOnClickListener { retryLoad() }
         val ortLp = LinearLayout.LayoutParams(-2, -2); ortLp.topMargin = dp(14)
         offRetry.layoutParams = ortLp
+        offline.setOnClickListener { openDownloads() }
         offline.addView(offTitle); offline.addView(offSub)
         offline.addView(offDl); offline.addView(offRetry)
         root.addView(offline)
-        // App-এর ভেতরে Downloads segment: সবসময় এই বাটন থেকে downloaded
-        // class দেখা যাবে (gear পর্যন্ত যাওয়ার দরকার নেই)
-        downloadsBtn = Button(this); downloadsBtn.text = "⬇ Downloads"
-        downloadsBtn.textSize = 14f; downloadsBtn.typeface = Typeface.DEFAULT_BOLD
-        downloadsBtn.isAllCaps = false
-        downloadsBtn.setTextColor(Color.parseColor("#06130C"))
-        val dlBg = GradientDrawable(); dlBg.cornerRadius = dp(999).toFloat()
-        dlBg.setColor(Color.parseColor("#22C55E")); downloadsBtn.background = dlBg
-        downloadsBtn.elevation = dp(6).toFloat()
-        downloadsBtn.setPadding(dp(18), dp(10), dp(18), dp(10))
-        downloadsBtn.layoutParams = FrameLayout.LayoutParams(-2, -2,
-            Gravity.BOTTOM or Gravity.END).apply {
-            marginEnd = dp(16); bottomMargin = dp(86) }
-        downloadsBtn.setOnClickListener { openDownloads() }
-        root.addView(downloadsBtn)
         setContentView(root)
 
         val s = web.settings
@@ -165,7 +159,7 @@ class MainActivity : Activity() {
         s.displayZoomControls = false
         s.cacheMode = WebSettings.LOAD_NO_CACHE // always fresh bundle: HTTP cache served old site (OMR/mistake/results stale) despite SW block
         // App-only access marker: website এই চিহ্ন দেখলেই খোলে, browser-এ block
-        s.userAgentString = s.userAgentString + " MedAtlasApp/4.4 5ab4150d1b02a13cede5eda3"
+        s.userAgentString = s.userAgentString + " MedAtlasApp/4.5 5ab4150d1b02a13cede5eda3"
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
 
@@ -222,10 +216,10 @@ class MainActivity : Activity() {
                 if (mainFrameFailed || url.startsWith("about:")) {
                     showOffline(); return
                 }
+                if (::splashProgress.isInitialized) splashProgress.progress = 100
                 splash.visibility = View.GONE
                 offline.visibility = View.GONE
                 web.visibility = View.VISIBLE
-                downloadsBtn.visibility = View.VISIBLE
                 progress.visibility = View.GONE
                 injectVideoHook(view)
                 // আগে থেকে বসে থাকা service worker + তার precache মুছে একবার fresh reload
@@ -262,8 +256,8 @@ class MainActivity : Activity() {
         }
         web.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, p: Int) {
-                progress.progress = p
-                progress.visibility = if (p in 1..99) View.VISIBLE else View.GONE
+                // Splash slider: load যত এগোয় তত ভরে, 100% = load শেষ
+                if (::splashProgress.isInitialized) splashProgress.progress = p
             }
             override fun onShowFileChooser(
                 view: WebView, cb: ValueCallback<Array<Uri>>,
@@ -338,11 +332,10 @@ class MainActivity : Activity() {
         // Cold start always cache-busted; never restore stale page state.
         try { web.clearCache(true) } catch (_: Exception) {}
         if (!hasNetwork()) {
-            // Net নেই: website load-এর চেষ্টাই নয় (error page-এ URL দেখাত),
-            // সরাসরি Downloads page — পেছনে custom offline screen থাকবে
+            // Net নেই: website load-এর চেষ্টাই নয় (error page-এ URL দেখাত)।
+            // Message screen আসবে; ওখানে চাপ দিলে Downloads page খুলবে।
             mainFrameFailed = true
             showOffline()
-            openDownloads()
         } else {
             web.loadUrl(home + "/?v=" + System.currentTimeMillis())
         }
@@ -360,7 +353,6 @@ class MainActivity : Activity() {
         splash.visibility = View.GONE
         progress.visibility = View.GONE
         web.visibility = View.INVISIBLE
-        downloadsBtn.visibility = View.GONE
         offline.visibility = View.VISIBLE
         offline.bringToFront()
     }
@@ -372,6 +364,7 @@ class MainActivity : Activity() {
         }
         mainFrameFailed = false
         offline.visibility = View.GONE
+        if (::splashProgress.isInitialized) splashProgress.progress = 0
         splash.visibility = View.VISIBLE
         web.visibility = View.VISIBLE
         web.loadUrl(home + "/?v=" + System.currentTimeMillis())
@@ -471,7 +464,6 @@ class MainActivity : Activity() {
             pv.visibility = View.VISIBLE
             pv.bringToFront()
             web.visibility = View.INVISIBLE
-            downloadsBtn.visibility = View.GONE
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
             pv.setFullscreen(true)
         } else {
@@ -486,7 +478,6 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
         web.visibility = View.VISIBLE
-        if (offline.visibility != View.VISIBLE) downloadsBtn.visibility = View.VISIBLE
         pv.setFullscreen(false)
         applyInlineRect()
         // Page-এর rect আবার জানতে বলা (orientation বদলে থাকতে পারে)
@@ -526,9 +517,8 @@ class MainActivity : Activity() {
             var title = f.title || '';
             var box = document.createElement('div');
             box.dataset.medatlasThumb = id;
-            var radius = '12px';
-            try { radius = getComputedStyle(f).borderRadius || radius; } catch(e) {}
-            box.style.cssText = 'position:relative;width:100%;aspect-ratio:16/9;background:#000;overflow:hidden;cursor:pointer;border-radius:' + radius + ';';
+            // শুধু উপরের corner গোল, নিচ square — title bar-এর সাথে flush
+            box.style.cssText = 'position:relative;width:100%;aspect-ratio:16/9;background:#000;overflow:hidden;cursor:pointer;border-radius:16px 16px 0 0;';
             var img = document.createElement('img');
             img.alt = title;
             img.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;';
@@ -681,7 +671,6 @@ class MainActivity : Activity() {
         val pv = inlinePlayer ?: return
         if (isInPictureInPictureMode) {
             web.visibility = View.INVISIBLE
-            downloadsBtn.visibility = View.GONE
             splash.visibility = View.GONE
             pv.layoutParams = FrameLayout.LayoutParams(-1, -1)
             pv.visibility = View.VISIBLE

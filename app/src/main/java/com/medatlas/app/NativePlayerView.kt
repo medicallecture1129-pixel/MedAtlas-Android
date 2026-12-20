@@ -9,7 +9,13 @@ import android.media.AudioManager
 import android.util.Rational
 import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -109,22 +115,18 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
 
     init {
         setBackgroundColor(Color.BLACK)
-        // Inline-এ thumbnail-এর মতো গোল corner; fullscreen-এ host 0 করে দেয়
-        clipToOutline = true
-        outlineProvider = object : android.view.ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: android.graphics.Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height,
-                    if (isFullscreen) 0f else dp(16).toFloat())
-            }
-        }
+        // Inline: শুধু উপরের দুই corner গোল (16dp), নিচের দুই corner
+        // একদম square — নিচে title bar-এর সাথে flush, কোনো ফাঁকা
+        // ত্রিভুজের মতো অংশ থাকবে না (Abd-এর আঁকা ছবি 2026-12-20)।
+        // Uniform roundRect outline নিচেও গোল করে দিত, তাই clip
+        // dispatchDraw-তে top-only path দিয়ে করা হয়।
+        clipToOutline = false
 
 
         // ---- Video area (portrait-এ উপরে 16:9, landscape-এ পুরো screen) ----
         videoBox = FrameLayout(context)
         videoBox.setBackgroundColor(Color.BLACK)
-        // চারপাশের rounded corner: video surface-সহ সব clip হবে
-        videoBox.clipToOutline = true
-        videoBox.outlineProvider = outlineProvider
+        videoBox.clipToOutline = false
         videoBox.layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.TOP)
         addView(videoBox)
 
@@ -271,8 +273,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
         // Root-এর child: inline-এ thumbnail-এর সমান, fullscreen portrait-এ
         // পুরো screen (title একদম উপরে, slider একদম নিচে, video মাঝখানে)।
         controls = FrameLayout(context)
-        controls.clipToOutline = true
-        controls.outlineProvider = outlineProvider
+        controls.clipToOutline = false
         controls.layoutParams = FrameLayout.LayoutParams(-1, -1, Gravity.TOP)
         addView(controls)
 
@@ -491,6 +492,22 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
         handler.post(tick)
     }
 
+    private val topClipPath = Path()
+
+    override fun dispatchDraw(canvas: Canvas) {
+        if (isFullscreen || isPip || width <= 0 || height <= 0) {
+            super.dispatchDraw(canvas); return
+        }
+        val r = dp(16).toFloat()
+        topClipPath.reset()
+        topClipPath.addRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()),
+            floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f), Path.Direction.CW)
+        val save = canvas.save()
+        canvas.clipPath(topClipPath)
+        super.dispatchDraw(canvas)
+        canvas.restoreToCount(save)
+    }
+
     /** Inline/fullscreen যেখানেই হোক, এই video চালু করা। */
     fun start(id: String, title: String, playlistJson: String) {
         val same = id == videoId && player != null &&
@@ -514,6 +531,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
 
     fun setFullscreen(fs: Boolean) {
         isFullscreen = fs
+        invalidate()
         invalidateOutline()
         if (::videoBox.isInitialized) videoBox.invalidateOutline()
         if (::controls.isInitialized) controls.invalidateOutline()
