@@ -1,0 +1,52 @@
+name: Extract v4.7
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: extract-v47
+  cancel-in-progress: false
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract uploaded v4.7 zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          zip="MedAtlas-Android-v3.zip"
+          test -f "$zip"
+          rm -rf /tmp/medatlas-src /tmp/build-apk.yml.bak
+          mkdir -p /tmp/medatlas-src
+          unzip -q "$zip" -d /tmp/medatlas-src
+          src="/tmp/medatlas-src"
+          shopt -s dotglob nullglob
+          entries=("$src"/*)
+          if [ "${#entries[@]}" -eq 1 ] && [ -d "${entries[0]}" ]; then
+            src="${entries[0]}"
+          fi
+          test -f "$src/settings.gradle.kts"
+          cp .github/workflows/build-apk.yml /tmp/build-apk.yml.bak
+          rsync -a --delete --exclude='.git/' --exclude="$zip" "$src"/ ./
+          mkdir -p .github/workflows
+          if [ ! -f .github/workflows/build-apk.yml ]; then
+            cp /tmp/build-apk.yml.bak .github/workflows/build-apk.yml
+          fi
+          rm -f "$zip" .github/workflows/extract-v47.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 1
+          fi
+          git commit -m "Extract MedAtlas v4.7 source"
+          git push
