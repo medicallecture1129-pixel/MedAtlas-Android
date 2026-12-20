@@ -212,7 +212,7 @@ class MainActivity : Activity() {
         s.displayZoomControls = false
         s.cacheMode = WebSettings.LOAD_NO_CACHE // always fresh bundle: HTTP cache served old site (OMR/mistake/results stale) despite SW block
         // App-only access marker: website এই চিহ্ন দেখলেই খোলে, browser-এ block
-        s.userAgentString = s.userAgentString + " MedAtlasApp/5.0 5ab4150d1b02a13cede5eda3"
+        s.userAgentString = s.userAgentString + " MedAtlasApp/5.2 5ab4150d1b02a13cede5eda3"
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
 
@@ -408,6 +408,7 @@ class MainActivity : Activity() {
 
 
     private fun openDownloads() {
+        closeInlinePlayer()
         startActivity(Intent(this, DownloadsActivity::class.java))
     }
 
@@ -684,6 +685,25 @@ class MainActivity : Activity() {
               return;
             }
             var r = box.getBoundingClientRect();
+            // Page/tab/modal বদলে গেলে box DOM-এ থাকলেও hidden বা
+            // অন্য element-এর নিচে ঢাকা পড়ে — তখন native overlay
+            // সরিয়ে playback বন্ধ করতে হবে, নাহলে player ভেসে থাকে।
+            var cs = window.getComputedStyle(box);
+            if (r.width < 10 || r.height < 10 || cs.display === 'none' ||
+                cs.visibility === 'hidden' || cs.opacity === '0') {
+              window.__medatlasStopTracking();
+              try { MedAtlasApp.onPlayerGone(); } catch(e) {}
+              return;
+            }
+            var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+            if (cx >= 0 && cx < window.innerWidth && cy >= 0 && cy < window.innerHeight) {
+              var el = document.elementFromPoint(cx, cy);
+              if (el && el !== box && !box.contains(el)) {
+                window.__medatlasStopTracking();
+                try { MedAtlasApp.onPlayerGone(); } catch(e) {}
+                return;
+              }
+            }
             try {
               MedAtlasApp.onPlayerRect(r.left, r.top, r.width, r.height,
                 window.innerWidth);
@@ -701,7 +721,7 @@ class MainActivity : Activity() {
             tracking = true;
             window.addEventListener('scroll', onScroll, true);
             window.addEventListener('resize', onScroll);
-            trackTimer = setInterval(sendRect, 400);
+            trackTimer = setInterval(sendRect, 150);
           };
           window.__medatlasStopTracking = function(){
             tracking = false;
@@ -710,6 +730,12 @@ class MainActivity : Activity() {
             window.removeEventListener('resize', onScroll);
             if (trackTimer) { clearInterval(trackTimer); trackTimer = null; }
           };
+          document.addEventListener('click', function(e){
+            var box = window.__medatlasActiveBox;
+            if (!box || box.contains(e.target)) return;
+            setTimeout(sendRect, 60);
+            setTimeout(sendRect, 250);
+          }, true);
           window.__medatlasScan = hook;
           hook(); setInterval(hook, 800);
           if (document.body) new MutationObserver(hook).observe(document.body, {childList:true, subtree:true});
