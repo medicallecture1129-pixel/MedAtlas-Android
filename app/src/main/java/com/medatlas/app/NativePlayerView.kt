@@ -12,6 +12,7 @@ import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Path
+import android.graphics.Typeface
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
