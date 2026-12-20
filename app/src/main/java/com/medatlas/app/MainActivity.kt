@@ -10,6 +10,9 @@ import android.os.Environment
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.webkit.*
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -30,6 +33,12 @@ class MainActivity : Activity() {
     private lateinit var rootLayout: FrameLayout
     private var banner: LinearLayout? = null
     private var lastUpdateCheck = 0L
+    // Inline native player: thumbnail-এর জায়গাতেই চলে
+    private var inlinePlayer: NativePlayerView? = null
+    private var playerFullscreen = false
+    private var playerOffscreen = false
+    private var wasPlayingOffscreen = false
+    private var lastRect = intArrayOf(0, 0, 0, 0) // left, top, width, height (px)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -89,7 +98,31 @@ class MainActivity : Activity() {
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
 
+        // App-এ service worker বন্ধ: PWA precache পুরনো bundle ধরে রাখত,
+        // ফলে website update (OMR/mistake/bookmark sync fix) app-এ আসত না।
+        // Android-এর Clear cache SW/IndexedDB মোছে না, তাই এখানেই আটকানো।
+        try {
+            ServiceWorkerController.getInstance().setServiceWorkerClient(object : ServiceWorkerClient() {
+                override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? {
+                    val path = request.url.path ?: ""
+                    if (path.endsWith("/sw.js") || path.endsWith("/registerSW.js")) {
+                        return WebResourceResponse("application/javascript", "utf-8",
+                            java.io.ByteArrayInputStream(ByteArray(0)))
+                    }
+                    return null
+                }
+            })
+        } catch (_: Exception) {}
+
         web.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                val path = request.url.path ?: ""
+                if (path.endsWith("/sw.js") || path.endsWith("/registerSW.js")) {
+                    return WebResourceResponse("application/javascript", "utf-8",
+                        java.io.ByteArrayInputStream(ByteArray(0)))
+                }
+                return null
+            }
             override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
                                 val url = req.url.toString()
                 val host = req.url.host ?: ""
@@ -115,6 +148,21 @@ class MainActivity : Activity() {
                 splash.visibility = View.GONE
                 progress.visibility = View.GONE
                 injectVideoHook(view)
+                // আগে থেকে বসে থাকা service worker + তার precache মুছে একবার fresh reload
+                view.evaluateJavascript("""
+                    (function(){
+                      if(!('serviceWorker' in navigator)) return;
+                      navigator.serviceWorker.getRegistrations().then(function(rs){
+                        if(rs.length && !sessionStorage.getItem('__swkilled')){
+                          sessionStorage.setItem('__swkilled','1');
+                          Promise.all(rs.map(function(r){return r.unregister();}))
+                            .then(function(){ return caches.keys(); })
+                            .then(function(ks){ return Promise.all(ks.map(function(k){return caches.delete(k);})); })
+                            .then(function(){ location.reload(); });
+                        }
+                      }).catch(function(){});
+                    })();
+                """.trimIndent(), null)
             }
             override fun onReceivedError(view: WebView, req: WebResourceRequest, err: WebResourceError) {
                 if (req.isForMainFrame) {
@@ -169,8 +217,20 @@ class MainActivity : Activity() {
             }
         }
         web.addJavascriptInterface(object {
-            @JavascriptInterface fun openVideo(id: String, title: String, playlist: String) {
-                runOnUiThread { openNativePlayer(id, title, playlist) }
+            @JavascriptInterface fun openVideo(id: String, title: String, playlist: String,
+                left: Double, top: Double, width: Double, height: Double, innerWidth: Double) {
+                runOnUiThread {
+                    showInlinePlayer(id, title, playlist, left, top, width, height, innerWidth)
+                }
+            }
+            // Scroll/resize-এ thumbnail-এর নতুন জায়গা — player সেখানে সরে যায়
+            @JavascriptInterface fun onPlayerRect(left: Double, top: Double,
+                width: Double, height: Double, innerWidth: Double) {
+                runOnUiThread { moveInlinePlayer(left, top, width, height, innerWidth) }
+            }
+            // Class বদলে গেলে thumbnail আর নেই — player বন্ধ
+            @JavascriptInterface fun onPlayerGone() {
+                runOnUiThread { closeInlinePlayer() }
             }
             @JavascriptInterface fun isCompleted(id: String): Boolean =
                 VideoStore.isCompleted(this@MainActivity, id)
@@ -193,6 +253,103 @@ class MainActivity : Activity() {
             Regex("youtube\\.com/shorts/([A-Za-z0-9_-]{11})"))
         for (r in patterns) r.find(url)?.let { return it.groupValues[1] }
         return null
+    }
+
+    private fun rectPx(left: Double, top: Double, width: Double, height: Double,
+                       innerWidth: Double): IntArray {
+        val scale = if (innerWidth > 0) web.width / innerWidth else 1.0
+        return intArrayOf((left * scale).toInt(), (top * scale).toInt(),
+            (width * scale).toInt(), (height * scale).toInt())
+    }
+
+    private fun showInlinePlayer(id: String, title: String, playlist: String,
+        left: Double, top: Double, width: Double, height: Double, innerWidth: Double) {
+        StreamCache.preload(id)
+        val pv = inlinePlayer ?: NativePlayerView(this).also { v ->
+            v.onFullscreenToggle = { togglePlayerFullscreen() }
+            v.onClose = { closeInlinePlayer() }
+            inlinePlayer = v
+        }
+        if (pv.parent == null) rootLayout.addView(pv)
+        playerFullscreen = false
+        playerOffscreen = false
+        pv.setFullscreen(false)
+        lastRect = rectPx(left, top, width, height, innerWidth)
+        applyInlineRect()
+        pv.visibility = View.VISIBLE
+        pv.bringToFront()
+        // শুধু player চালু থাকা অবস্থায় screenshot/screen-record block
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        pv.start(id, title, playlist)
+    }
+
+    private fun applyInlineRect() {
+        val pv = inlinePlayer ?: return
+        val lp = FrameLayout.LayoutParams(lastRect[2], lastRect[3])
+        lp.leftMargin = lastRect[0]; lp.topMargin = lastRect[1]
+        pv.layoutParams = lp
+    }
+
+    private fun moveInlinePlayer(left: Double, top: Double, width: Double,
+                                 height: Double, innerWidth: Double) {
+        val pv = inlinePlayer ?: return
+        if (playerFullscreen || isInPictureInPictureMode) return
+        lastRect = rectPx(left, top, width, height, innerWidth)
+        applyInlineRect()
+        val offscreen = lastRect[1] + lastRect[3] < 0 || lastRect[1] > web.height
+        if (offscreen && !playerOffscreen) {
+            playerOffscreen = true
+            wasPlayingOffscreen = pv.isPlayingNow()
+            pv.pauseNow(); pv.visibility = View.INVISIBLE
+        } else if (!offscreen && playerOffscreen) {
+            playerOffscreen = false
+            pv.visibility = View.VISIBLE
+            if (wasPlayingOffscreen) pv.resumeNow()
+        }
+    }
+
+    private fun togglePlayerFullscreen() {
+        val pv = inlinePlayer ?: return
+        if (!playerFullscreen) {
+            // Fullscreen: পুরো screen, portrait/landscape দুটোতেই চলবে
+            playerFullscreen = true
+            pv.layoutParams = FrameLayout.LayoutParams(-1, -1)
+            pv.visibility = View.VISIBLE
+            pv.bringToFront()
+            web.visibility = View.INVISIBLE
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
+            pv.setFullscreen(true)
+        } else {
+            exitPlayerFullscreen()
+        }
+    }
+
+    private fun exitPlayerFullscreen() {
+        val pv = inlinePlayer ?: return
+        playerFullscreen = false
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        web.visibility = View.VISIBLE
+        pv.setFullscreen(false)
+        applyInlineRect()
+        // Page-এর rect আবার জানতে বলা (orientation বদলে থাকতে পারে)
+        web.evaluateJavascript(
+            "if(window.__medatlasSendRect)window.__medatlasSendRect();", null)
+    }
+
+    private fun closeInlinePlayer() {
+        val pv = inlinePlayer ?: return
+        if (playerFullscreen) exitPlayerFullscreen()
+        pv.stopPlayback()
+        rootLayout.removeView(pv)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        playerOffscreen = false
+        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        web.evaluateJavascript(
+            "if(window.__medatlasStopTracking)window.__medatlasStopTracking();", null)
     }
 
     private fun openNativePlayer(id: String, title: String = "", playlist: String = "[]") {
@@ -248,7 +405,11 @@ class MainActivity : Activity() {
                   var img = el.querySelector('img');
                   items.push({id: el.dataset.medatlasThumb, title: img ? (img.alt || '') : ''});
                 });
-                MedAtlasApp.openVideo(id, title, JSON.stringify(items));
+                window.__medatlasActiveBox = box;
+                window.__medatlasStartTracking();
+                var r = box.getBoundingClientRect();
+                MedAtlasApp.openVideo(id, title, JSON.stringify(items),
+                  r.left, r.top, r.width, r.height, window.innerWidth);
               } catch(err) {}
             };
             if (f.parentNode) f.parentNode.replaceChild(box, f);
@@ -262,6 +423,43 @@ class MainActivity : Activity() {
               replace(f, m[1]);
             });
           }
+          // Inline player thumbnail-এর উপর বসে; scroll হলে rect পাঠিয়ে সরানো হয়
+          var tracking = false, trackTimer = null;
+          function sendRect(){
+            var box = window.__medatlasActiveBox;
+            if (!box) return;
+            if (!box.isConnected) {
+              window.__medatlasStopTracking();
+              try { MedAtlasApp.onPlayerGone(); } catch(e) {}
+              return;
+            }
+            var r = box.getBoundingClientRect();
+            try {
+              MedAtlasApp.onPlayerRect(r.left, r.top, r.width, r.height,
+                window.innerWidth);
+            } catch(e) {}
+          }
+          window.__medatlasSendRect = sendRect;
+          var rafPending = false;
+          function onScroll(){
+            if (rafPending) return;
+            rafPending = true;
+            requestAnimationFrame(function(){ rafPending = false; sendRect(); });
+          }
+          window.__medatlasStartTracking = function(){
+            if (tracking) { sendRect(); return; }
+            tracking = true;
+            window.addEventListener('scroll', onScroll, true);
+            window.addEventListener('resize', onScroll);
+            trackTimer = setInterval(sendRect, 400);
+          };
+          window.__medatlasStopTracking = function(){
+            tracking = false;
+            window.__medatlasActiveBox = null;
+            window.removeEventListener('scroll', onScroll, true);
+            window.removeEventListener('resize', onScroll);
+            if (trackTimer) { clearInterval(trackTimer); trackTimer = null; }
+          };
           window.__medatlasScan = hook;
           hook(); setInterval(hook, 800);
           if (document.body) new MutationObserver(hook).observe(document.body, {childList:true, subtree:true});
@@ -305,7 +503,7 @@ class MainActivity : Activity() {
         text.setTextColor(Color.WHITE); text.textSize = 16f
         text.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         val reload = Button(this); reload.text = "Reload"
-        reload.setOnClickListener { hideBanner(); web.reload() }
+        reload.setOnClickListener { hideBanner(); web.clearCache(true); web.loadUrl(home + "/?v=" + System.currentTimeMillis()) }
         val close = Button(this); close.text = "✕"
         close.setOnClickListener { hideBanner() }
         bar.addView(text); bar.addView(reload); bar.addView(close)
@@ -315,6 +513,46 @@ class MainActivity : Activity() {
     private fun hideBanner() { banner?.let { rootLayout.removeView(it) }; banner = null }
 
     override fun onResume() { super.onResume(); checkForUpdate() }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val pv = inlinePlayer
+        if (pv != null && pv.parent != null && pv.isPlayingNow()) pv.enterPip()
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean, newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        val pv = inlinePlayer ?: return
+        if (isInPictureInPictureMode) {
+            web.visibility = View.INVISIBLE
+            splash.visibility = View.GONE
+            pv.layoutParams = FrameLayout.LayoutParams(-1, -1)
+            pv.visibility = View.VISIBLE
+            pv.setPipMode(true)
+        } else {
+            pv.setPipMode(false)
+            if (playerFullscreen) {
+                pv.layoutParams = FrameLayout.LayoutParams(-1, -1)
+            } else {
+                web.visibility = View.VISIBLE
+                applyInlineRect()
+                web.evaluateJavascript(
+                    "if(window.__medatlasSendRect)window.__medatlasSendRect();", null)
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        inlinePlayer?.onHostStop(isInPictureInPictureMode)
+    }
+
+    override fun onDestroy() {
+        inlinePlayer?.releasePlayer()
+        super.onDestroy()
+    }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -332,6 +570,11 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (web.canGoBack()) web.goBack() else super.onBackPressed()
+        when {
+            playerFullscreen -> exitPlayerFullscreen()
+            inlinePlayer?.parent != null -> closeInlinePlayer()
+            web.canGoBack() -> web.goBack()
+            else -> super.onBackPressed()
+        }
     }
 }
