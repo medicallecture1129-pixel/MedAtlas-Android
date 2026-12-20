@@ -1,0 +1,43 @@
+name: Extract v5.1
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: extract-v51
+  cancel-in-progress: false
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract uploaded source zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f MedAtlas-Android-v3.zip
+          rm -rf /tmp/medatlas-src
+          mkdir -p /tmp/medatlas-src
+          unzip -q MedAtlas-Android-v3.zip -d /tmp/medatlas-src
+          # Copy everything including dotfiles, but never overwrite workflow metadata from zip
+          rm -rf /tmp/medatlas-src/.github
+          cp -a /tmp/medatlas-src/. .
+          rm -f MedAtlas-Android-v3.zip
+          rm -f .github/workflows/extract-v51.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No extracted changes to commit"
+            exit 0
+          fi
+          git commit -m "Extract MedAtlas v5.1 source"
+          git push origin HEAD:main
