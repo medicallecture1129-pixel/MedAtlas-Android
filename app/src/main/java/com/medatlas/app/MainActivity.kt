@@ -94,9 +94,9 @@ class MainActivity : Activity() {
         s.useWideViewPort = true
         s.builtInZoomControls = true
         s.displayZoomControls = false
-        s.cacheMode = WebSettings.LOAD_DEFAULT
+        s.cacheMode = WebSettings.LOAD_NO_CACHE // always fresh bundle: HTTP cache served old site (OMR/mistake/results stale) despite SW block
         // App-only access marker: website এই চিহ্ন দেখলেই খোলে, browser-এ block
-        s.userAgentString = s.userAgentString + " MedAtlasApp/3.9 5ab4150d1b02a13cede5eda3"
+        s.userAgentString = s.userAgentString + " MedAtlasApp/4.0 5ab4150d1b02a13cede5eda3"
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
 
@@ -245,7 +245,9 @@ class MainActivity : Activity() {
         web.addJavascriptInterface(object {
             @JavascriptInterface fun exitApp() { runOnUiThread { finish() } }
         }, "AndroidBridge")
-        if (savedInstanceState != null) web.restoreState(savedInstanceState) else web.loadUrl(home)
+        // Cold start always cache-busted; never restore stale page state.
+        try { web.clearCache(true) } catch (_: Exception) {}
+        web.loadUrl(home + "/?v=" + System.currentTimeMillis())
         checkForUpdate()
     }
 
