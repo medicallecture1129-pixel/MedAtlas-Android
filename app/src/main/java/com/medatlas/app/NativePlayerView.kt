@@ -511,7 +511,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
         if (isFullscreen || isPip || width <= 0 || height <= 0) {
             super.dispatchDraw(canvas); return
         }
-        val r = dp(16).toFloat()
+        val r = dp(24).toFloat()
         topClipPath.reset()
         topClipPath.addRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()),
             floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f), Path.Direction.CW)
