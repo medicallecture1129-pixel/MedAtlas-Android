@@ -22,6 +22,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -625,61 +626,166 @@ class PlayerActivity : Activity() {
     private fun speedLabel(s: Float): String =
         if (s == s.toInt().toFloat()) "${s.toInt()}.0x" else "${s}x"
 
+    // ---------- Quetta-style right side panel ----------
+    private val green = Color.parseColor("#22C55E")
+
+    private fun sidePanel(
+        title: String, onBack: (() -> Unit)? = null,
+        build: (LinearLayout, Dialog) -> Unit
+    ) {
+        handler.removeCallbacks(hideRunnable)
+        val dialog = Dialog(this, R.style.SidePanelDialog)
+        val container = LinearLayout(this); container.orientation = LinearLayout.VERTICAL
+        // Quetta-র মতো হালকা স্বচ্ছ গাঢ় panel, video পেছনে দেখা যায়
+        container.setBackgroundColor(Color.argb(232, 18, 18, 18))
+        container.setPadding(dp(8), dp(10), dp(8), dp(18))
+        // Header: back arrow + title
+        val header = LinearLayout(this); header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = Gravity.CENTER_VERTICAL
+        val back = ImageButton(this)
+        back.setImageResource(R.drawable.ic_arrow_back)
+        back.setBackgroundColor(Color.TRANSPARENT)
+        back.setPadding(dp(10), dp(10), dp(10), dp(10))
+        back.layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+        back.setOnClickListener { dialog.dismiss(); onBack?.invoke() }
+        header.addView(back)
+        val t = TextView(this); t.text = title
+        t.setTextColor(Color.WHITE); t.textSize = 17f
+        t.gravity = Gravity.CENTER
+        t.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        header.addView(t)
+        val spacer = View(this)
+        spacer.layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+        header.addView(spacer)
+        container.addView(header)
+        build(container, dialog)
+        val scroll = ScrollView(this)
+        scroll.addView(container)
+        dialog.setContentView(scroll)
+        dialog.setOnDismissListener { scheduleHide() }
+        dialog.show()
+        dialog.window?.let { win ->
+            val w = resources.displayMetrics.widthPixels
+            val panelW = if (isLandscape) (w * 0.40).toInt().coerceAtLeast(dp(320))
+                         else (w * 0.86).toInt()
+            win.setLayout(panelW, -1)
+            win.setGravity(Gravity.END)
+            win.setBackgroundDrawableResource(android.R.color.transparent)
+        }
+    }
+
+    /** Quetta chip: গোল pill, selected হলে app-এর সবুজ (লাল নয়) */
+    private fun chip(label: String, selected: Boolean, onClick: () -> Unit): TextView {
+        val tv = TextView(this); tv.text = label
+        tv.textSize = 13f; tv.gravity = Gravity.CENTER
+        tv.setPadding(dp(14), dp(7), dp(14), dp(7))
+        tv.isClickable = true
+        styleChip(tv, selected)
+        tv.setOnClickListener { onClick() }
+        return tv
+    }
+
+    private fun styleChip(tv: TextView, selected: Boolean) {
+        val bg = GradientDrawable(); bg.cornerRadius = dp(16).toFloat()
+        if (selected) {
+            bg.setColor(Color.argb(51, 34, 197, 94))
+            bg.setStroke(dp(1), green)
+            tv.setTextColor(green); tv.typeface = Typeface.DEFAULT_BOLD
+        } else {
+            bg.setColor(Color.argb(38, 255, 255, 255))
+            tv.setTextColor(Color.WHITE); tv.typeface = Typeface.DEFAULT
+        }
+        tv.background = bg
+    }
+
+    private fun panelRow(
+        parent: LinearLayout, iconRes: Int, label: String, value: String,
+        onClick: () -> Unit
+    ) = sheetRow(parent, iconRes, label, value, onClick)
+
     private fun showSettings() {
-        sheet { container, dialog ->
-            sheetRow(container, R.drawable.ic_tune, "Quality",
-                currentQuality?.label ?: "Auto") {
-                dialog.dismiss(); showQuality()
+        sidePanel("MedAtlas Player") { container, dialog ->
+            // Quality: icon + label + chips row (শুধু server-এ থাকা quality)
+            val qRow = LinearLayout(this); qRow.orientation = LinearLayout.HORIZONTAL
+            qRow.gravity = Gravity.CENTER_VERTICAL
+            qRow.setPadding(dp(20), dp(10), dp(8), dp(10))
+            val qIcon = ImageView(this); qIcon.setImageResource(R.drawable.ic_hd)
+            qIcon.layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
+            qRow.addView(qIcon)
+            val qLab = TextView(this); qLab.text = "Quality"
+            qLab.setTextColor(Color.WHITE); qLab.textSize = 15f
+            qLab.setPadding(dp(18), 0, dp(10), 0)
+            qRow.addView(qLab)
+            val chipScroll = HorizontalScrollView(this)
+            chipScroll.isHorizontalScrollBarEnabled = false
+            chipScroll.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            val chipBox = LinearLayout(this); chipBox.orientation = LinearLayout.HORIZONTAL
+            if (qualities.isEmpty()) {
+                val tv = TextView(this); tv.text = "…"
+                tv.setTextColor(Color.parseColor("#AAAAAA")); tv.textSize = 14f
+                chipBox.addView(tv)
+            } else qualities.forEach { q ->
+                val c = chip(q.label, q == currentQuality) {
+                    dialog.dismiss(); play(q, keepPosition = true)
+                }
+                c.layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                    marginEnd = dp(8)
+                }
+                chipBox.addView(c)
             }
-            sheetRow(container, R.drawable.ic_speed, "Playback speed", speedLabel(speed)) {
+            chipScroll.addView(chipBox)
+            qRow.addView(chipScroll)
+            container.addView(qRow)
+
+            panelRow(container, R.drawable.ic_speed, "Playback Speed",
+                speedLabel(speed)) {
                 dialog.dismiss(); showSpeed()
             }
         }
     }
 
-    private fun showQuality() {
-        if (qualities.isEmpty()) { toast("Quality এখনো আসেনি"); return }
-        sheet { container, dialog ->
-            sheetTitle(container, "Quality")
-            qualities.forEach { q ->
-                val label = if (q.height >= 720) "${q.label} HD" else q.label
-                sheetChoiceRow(container, label, q == currentQuality) {
-                    dialog.dismiss(); play(q, keepPosition = true)
-                }
-            }
-        }
-    }
-
     private fun showSpeed() {
-        // YouTube-এর মতো: মাঝখানে speed, নিচে - slider +
-        sheet { container, dialog ->
-            sheetTitle(container, "Playback speed")
+        // Quetta-র মতো: Custom card-এ - slider +, নিচে preset chips
+        sidePanel("Playback Speed", onBack = { showSettings() }) { container, dialog ->
+            val card = LinearLayout(this); card.orientation = LinearLayout.VERTICAL
+            val cardBg = GradientDrawable(); cardBg.cornerRadius = dp(14).toFloat()
+            cardBg.setColor(Color.argb(38, 255, 255, 255))
+            card.background = cardBg
+            card.setPadding(dp(16), dp(14), dp(16), dp(12))
+            card.layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(dp(12), dp(12), dp(12), dp(16))
+            }
+            val topRow = LinearLayout(this); topRow.orientation = LinearLayout.HORIZONTAL
+            val custom = TextView(this); custom.text = "Custom"
+            custom.setTextColor(Color.WHITE); custom.textSize = 15f
+            custom.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            topRow.addView(custom)
             val value = TextView(this)
-            value.setTextColor(Color.WHITE); value.textSize = 28f
+            value.setTextColor(Color.WHITE); value.textSize = 15f
             value.typeface = Typeface.DEFAULT_BOLD
-            value.gravity = Gravity.CENTER
             value.text = "%.2fx".format(speed)
-            value.setPadding(0, dp(4), 0, dp(10))
-            container.addView(value)
+            topRow.addView(value)
+            card.addView(topRow)
 
-            val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
-            row.gravity = Gravity.CENTER_VERTICAL
-            row.setPadding(dp(16), 0, dp(16), dp(8))
-
-            // 0.25x .. 4.00x, ধাপ 0.05x (YouTube-এর মতো)
+            // 0.25x .. 4.00x, ধাপ 0.05x
             val slider = SeekBar(this)
             slider.max = 75
             slider.progress = ((speed - 0.25f) / 0.05f).toInt().coerceIn(0, 75)
             slider.progressDrawable = getDrawable(R.drawable.seek_progress)
             slider.thumb = getDrawable(R.drawable.seek_thumb)
             slider.splitTrack = false
-            slider.setPadding(dp(8), dp(12), dp(8), dp(12))
+            slider.setPadding(dp(8), dp(12), dp(8), dp(8))
             slider.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
 
+            val presets = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 3f, 4f)
+            val presetChips = mutableListOf<Pair<Float, TextView>>()
+
             fun applySpeed(v: Float) {
-                speed = (v * 20).toInt() / 20f  // 0.05-এর ধাপে রাখা
+                speed = ((v * 20).toInt() / 20f).coerceIn(0.25f, 4f)
                 value.text = "%.2fx".format(speed)
                 player?.playbackParameters = PlaybackParameters(speed)
+                slider.progress = ((speed - 0.25f) / 0.05f).toInt().coerceIn(0, 75)
+                presetChips.forEach { (p, c) -> styleChip(c, p == speed) }
             }
             slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar, prog: Int, fromUser: Boolean) {
@@ -693,30 +799,49 @@ class PlayerActivity : Activity() {
                 val b = ImageButton(this)
                 b.setImageResource(iconRes)
                 b.setBackgroundColor(Color.TRANSPARENT)
-                b.setPadding(dp(10), dp(10), dp(10), dp(10))
-                b.layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
-                b.setOnClickListener {
-                    val next = (speed + delta).coerceIn(0.25f, 4f)
-                    slider.progress = ((next - 0.25f) / 0.05f).toInt().coerceIn(0, 75)
-                    applySpeed(next)
-                }
+                b.setPadding(dp(8), dp(8), dp(8), dp(8))
+                b.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+                b.setOnClickListener { applySpeed(speed + delta) }
                 return b
             }
-            row.addView(stepButton(R.drawable.ic_remove, -0.05f))
-            row.addView(slider)
-            row.addView(stepButton(R.drawable.ic_add, 0.05f))
-            container.addView(row)
+            val sliderRow = LinearLayout(this); sliderRow.orientation = LinearLayout.HORIZONTAL
+            sliderRow.gravity = Gravity.CENTER_VERTICAL
+            sliderRow.addView(stepButton(R.drawable.ic_remove, -0.05f))
+            sliderRow.addView(slider)
+            sliderRow.addView(stepButton(R.drawable.ic_add, 0.05f))
+            card.addView(sliderRow)
 
             val labels = LinearLayout(this); labels.orientation = LinearLayout.HORIZONTAL
-            labels.setPadding(dp(72), 0, dp(72), dp(4))
-            listOf("0.25x", "1x", "2x", "3x", "4x").forEachIndexed { i, lab ->
-                val tv = TextView(this); tv.text = lab
-                tv.setTextColor(Color.parseColor("#AAAAAA")); tv.textSize = 12f
-                tv.gravity = when (i) { 0 -> Gravity.START; 4 -> Gravity.END; else -> Gravity.CENTER }
-                tv.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-                labels.addView(tv)
+            labels.setPadding(dp(40), 0, dp(40), 0)
+            val lo = TextView(this); lo.text = "0.25x"
+            lo.setTextColor(Color.parseColor("#AAAAAA")); lo.textSize = 12f
+            lo.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            labels.addView(lo)
+            val hi = TextView(this); hi.text = "4.0x"
+            hi.setTextColor(Color.parseColor("#AAAAAA")); hi.textSize = 12f
+            hi.gravity = Gravity.END
+            labels.addView(hi)
+            card.addView(labels)
+            container.addView(card)
+
+            // Preset chips (0.5x – 4.0x), selected সবুজ
+            var chipRow: LinearLayout? = null
+            presets.forEachIndexed { i, preset ->
+                if (i % 4 == 0) {
+                    chipRow = LinearLayout(this)
+                    chipRow!!.orientation = LinearLayout.HORIZONTAL
+                    chipRow!!.setPadding(dp(12), 0, dp(12), dp(10))
+                    container.addView(chipRow)
+                }
+                val c = chip("%.2fx".format(preset), preset == speed) {
+                    applySpeed(preset)
+                }
+                c.layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    marginEnd = if (i % 4 == 3) 0 else dp(8)
+                }
+                presetChips.add(preset to c)
+                chipRow!!.addView(c)
             }
-            container.addView(labels)
         }
     }
 
