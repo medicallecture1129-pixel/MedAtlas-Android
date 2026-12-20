@@ -1,0 +1,30 @@
+name: Temporary extract v4.5
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Extract v4.5 zip into repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/medatlas-src
+          mkdir -p /tmp/medatlas-src
+          unzip -q MedAtlas-Android-v3.zip -d /tmp/medatlas-src
+          src=/tmp/medatlas-src
+          test -f "$src/settings.gradle.kts"
+          test -f "$src/.github/workflows/build-apk.yml"
+          echo "Extracting from $src"
+          find "$src" -maxdepth 2 -type f | sort
+          rsync -a --delete --exclude '.git' --exclude 'MedAtlas-Android-v3.zip' "$src"/ ./
+          rm -f MedAtlas-Android-v3.zip .github/workflows/temp-extract-v45.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Extract MedAtlas-Android v4.5 source"
+          git push
