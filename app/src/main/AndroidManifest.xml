@@ -12,7 +12,6 @@
             </intent-filter>
         </activity>
             <activity android:name=".PlayerActivity" android:exported="false"
-            android:configChanges="orientation|screenSize|keyboardHidden"
-            android:screenOrientation="sensorLandscape" />
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
     </application>
 </manifest>

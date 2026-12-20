@@ -1,9 +1,11 @@
 package com.medatlas.app
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.pm.ActivityInfo
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -15,103 +17,106 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.OkHttpClient
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.schabi.newpipe.extractor.NewPipe
-import org.schabi.newpipe.extractor.ServiceList
-import org.schabi.newpipe.extractor.downloader.Downloader
-import org.schabi.newpipe.extractor.downloader.Request
-import org.schabi.newpipe.extractor.downloader.Response
-import org.schabi.newpipe.extractor.localization.Localization
-import org.schabi.newpipe.extractor.stream.StreamInfo
-import java.util.concurrent.TimeUnit
 
-class OkDownloader : Downloader() {
-    private val client = OkHttpClient.Builder().connectTimeout(30, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
-    override fun execute(request: Request): Response {
-        val b = okhttp3.Request.Builder().url(request.url())
-        request.headers().forEach { (k, v) -> v.forEach { b.addHeader(k, it) } }
-        if (b.build().header("User-Agent") == null) b.header("User-Agent", UA)
-        val data = request.dataToSend()
-        when (request.httpMethod()) {
-            "POST" -> b.post((data ?: ByteArray(0)).toRequestBody("application/json".toMediaTypeOrNull()))
-            "GET" -> {}
-            else -> b.method(request.httpMethod(), data?.toRequestBody())
-        }
-        client.newCall(b.build()).execute().use { r ->
-            val h = mutableMapOf<String, MutableList<String>>()
-            r.headers.forEach { (k, v) -> h.getOrPut(k) { mutableListOf() }.add(v) }
-            return Response(r.code, r.message, h, r.body?.string() ?: "", r.request.url.toString())
-        }
-    }
-    companion object { const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36" }
-}
-
-data class Quality(val label: String, val height: Int, val videoUrl: String, val audioUrl: String?)
-
+/**
+ * YouTube-এর মতো দেখতে native player।
+ * Icon, popup (bottom sheet), play/pause circle — সব YouTube style;
+ * শুধু timeline-এর রঙ app-এর সবুজ (#22C55E)।
+ * Portrait: video উপরে 16:9, নিচে title (মাঝখানে বিশাল কালো নয়)।
+ * Fullscreen button: landscape + immersive।
+ */
 class PlayerActivity : Activity() {
     private var player: ExoPlayer? = null
+    private lateinit var videoBox: FrameLayout
+    private lateinit var belowBox: LinearLayout
     private lateinit var controls: FrameLayout
-    private lateinit var playBtn: TextView
+    private lateinit var playBtn: ImageView
+    private lateinit var playCircle: FrameLayout
+    private lateinit var fsBtn: ImageButton
     private lateinit var timeText: TextView
     private lateinit var seek: SeekBar
+    private lateinit var scrubBubble: TextView
     private lateinit var titleText: TextView
+    private lateinit var belowTitle: TextView
     private lateinit var status: TextView
     private lateinit var spinner: ProgressBar
+    private lateinit var seekFeedback: TextView
+    private var videoId: String = ""
     private var qualities: List<Quality> = emptyList()
     private var currentQuality: Quality? = null
     private var speed = 1f
     private var showRemaining = false
     private var seeking = false
+    private var isLandscape = false
+    private var retriedFresh = false
     private val handler = Handler(Looper.getMainLooper())
     private val hideRunnable = Runnable { if (player?.isPlaying == true) setControls(false) }
     private val tick = object : Runnable {
-        override fun run() { updateProgress(); handler.postDelayed(this, 500) }
+        override fun run() { updateProgress(); handler.postDelayed(this, 250) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val videoId = intent.getStringExtra("videoId") ?: run { finish(); return }
+        window.statusBarColor = Color.BLACK
+        window.navigationBarColor = Color.BLACK
+        videoId = intent.getStringExtra("videoId") ?: run { finish(); return }
+        val passedTitle = intent.getStringExtra("title") ?: ""
+
         val root = FrameLayout(this); root.setBackgroundColor(Color.BLACK)
+
+        // ---- Video area (portrait-এ উপরে 16:9, landscape-এ পুরো screen) ----
+        videoBox = FrameLayout(this)
+        videoBox.setBackgroundColor(Color.BLACK)
+        videoBox.layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.TOP)
+        root.addView(videoBox)
 
         val pv = PlayerView(this)
         pv.layoutParams = FrameLayout.LayoutParams(-1, -1)
         pv.useController = false
-        root.addView(pv)
+        pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+        pv.setShutterBackgroundColor(Color.BLACK)
+        videoBox.addView(pv)
 
-        // Gesture layer (empty area taps / double taps)
+        // Gesture layer: single tap = controls show/hide, double tap = ±10s
         val gesture = View(this); gesture.layoutParams = FrameLayout.LayoutParams(-1, -1)
-        root.addView(gesture)
-        var lastTapTime = 0L; var lastTapX = 0f
+        videoBox.addView(gesture)
+        var lastTapTime = 0L
         gesture.setOnTouchListener { v, e ->
             if (e.action == MotionEvent.ACTION_UP) {
                 val now = System.currentTimeMillis()
                 if (now - lastTapTime < 300) {
-                    // double tap
                     val p = player
                     if (p != null && p.duration > 0) {
-                        if (e.x > v.width / 2) { p.seekTo(minOf(p.duration, p.currentPosition + 10_000)); toast("+১০ সেকেন্ড") }
-                        else { p.seekTo(maxOf(0, p.currentPosition - 10_000)); toast("-১০ সেকেন্ড") }
+                        if (e.x > v.width / 2) {
+                            p.seekTo(minOf(p.duration, p.currentPosition + 10_000))
+                            showSeekFeedback(true)
+                        } else {
+                            p.seekTo(maxOf(0, p.currentPosition - 10_000))
+                            showSeekFeedback(false)
+                        }
                         updateProgress()
                     }
                     lastTapTime = 0
                 } else {
-                    lastTapTime = now; lastTapX = e.x
+                    lastTapTime = now
                     handler.postDelayed({
                         if (lastTapTime == now) setControls(controls.visibility != View.VISIBLE)
                     }, 300)
@@ -120,64 +125,120 @@ class PlayerActivity : Activity() {
             true
         }
 
+        // Double-tap feedback (YouTube style)
+        seekFeedback = TextView(this)
+        seekFeedback.setTextColor(Color.WHITE); seekFeedback.textSize = 15f
+        seekFeedback.gravity = Gravity.CENTER
+        seekFeedback.setBackgroundColor(Color.argb(90, 0, 0, 0))
+        seekFeedback.visibility = View.GONE
+        videoBox.addView(seekFeedback)
+
+        // ---- Controls overlay ----
         controls = FrameLayout(this); controls.layoutParams = FrameLayout.LayoutParams(-1, -1)
-        controls.setBackgroundColor(Color.argb(70, 0, 0, 0))
-        root.addView(controls)
+        videoBox.addView(controls)
+
+        // Top gradient (YouTube style)
+        val topGrad = View(this)
+        topGrad.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(Color.argb(170, 0, 0, 0), Color.TRANSPARENT))
+        topGrad.layoutParams = FrameLayout.LayoutParams(-1, dp(72), Gravity.TOP)
+        controls.addView(topGrad)
+        // Bottom gradient
+        val botGrad = View(this)
+        botGrad.background = GradientDrawable(
+            GradientDrawable.Orientation.BOTTOM_TOP,
+            intArrayOf(Color.argb(190, 0, 0, 0), Color.TRANSPARENT))
+        botGrad.layoutParams = FrameLayout.LayoutParams(-1, dp(88), Gravity.BOTTOM)
+        controls.addView(botGrad)
 
         // Title top-left
-        titleText = TextView(this); titleText.text = intent.getStringExtra("title") ?: ""
-        titleText.setTextColor(Color.WHITE); titleText.textSize = 16f; titleText.maxLines = 2
-        titleText.setPadding(dp(16), dp(12), dp(64), dp(8))
+        titleText = TextView(this); titleText.text = passedTitle
+        titleText.setTextColor(Color.WHITE); titleText.textSize = 15f
+        titleText.maxLines = 1
+        titleText.ellipsize = android.text.TextUtils.TruncateAt.END
+        titleText.setPadding(dp(16), dp(14), dp(56), dp(8))
         titleText.layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.TOP or Gravity.START)
         controls.addView(titleText)
 
-        // Gear top-right
-        val gear = TextView(this); gear.text = "⚙"; gear.textSize = 26f; gear.setTextColor(Color.WHITE)
-        gear.gravity = Gravity.CENTER; gear.setPadding(dp(14), dp(8), dp(14), dp(8))
-        gear.layoutParams = FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END)
+        // Gear top-right (YouTube icon)
+        val gear = ImageButton(this)
+        gear.setImageResource(R.drawable.ic_settings)
+        gear.setBackgroundColor(Color.TRANSPARENT)
+        gear.setPadding(dp(12), dp(10), dp(12), dp(10))
+        gear.layoutParams = FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.END)
         gear.setOnClickListener { showSettings() }
         controls.addView(gear)
 
-        // Center play/pause
-        playBtn = TextView(this); playBtn.text = "▶"; playBtn.textSize = 34f
-        playBtn.setTextColor(Color.WHITE); playBtn.gravity = Gravity.CENTER
+        // Center play/pause: সাদা icon, translucent কালো circle (YouTube style, orange নয়)
+        playCircle = FrameLayout(this)
         val circle = GradientDrawable(); circle.shape = GradientDrawable.OVAL
-        circle.setColor(Color.argb(160, 0, 0, 0)); playBtn.background = circle
-        val sz = dp(76)
-        playBtn.layoutParams = FrameLayout.LayoutParams(sz, sz, Gravity.CENTER)
-        playBtn.setOnClickListener {
+        circle.setColor(Color.argb(140, 0, 0, 0))
+        playCircle.background = circle
+        val sz = dp(64)
+        playCircle.layoutParams = FrameLayout.LayoutParams(sz, sz, Gravity.CENTER)
+        playBtn = ImageView(this)
+        playBtn.setImageResource(R.drawable.ic_play)
+        playBtn.layoutParams = FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER)
+        playCircle.addView(playBtn)
+        playCircle.setOnClickListener {
             val p = player ?: return@setOnClickListener
-            if (p.isPlaying) { p.pause() } else { p.play() }
+            if (p.isPlaying) p.pause() else p.play()
+            // YouTube-এর মতো ছোট scale feedback
+            playCircle.animate().scaleX(0.88f).scaleY(0.88f).setDuration(80)
+                .withEndAction {
+                    playCircle.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+                }.start()
             refreshPlayIcon(); scheduleHide()
         }
-        controls.addView(playBtn)
+        controls.addView(playCircle)
 
-        // Bottom: time (left above timeline) + fullscreen (right above timeline) + timeline
+        // Bottom: time (left) + fullscreen (right), তার নিচে timeline
         val bottom = LinearLayout(this); bottom.orientation = LinearLayout.VERTICAL
-        bottom.setPadding(dp(16), 0, dp(16), dp(10))
+        bottom.setPadding(dp(12), 0, dp(4), dp(2))
         bottom.layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
         val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
-        timeText = TextView(this); timeText.text = "0:00 / 0:00"; timeText.setTextColor(Color.WHITE); timeText.textSize = 14f
+        timeText = TextView(this); timeText.text = "0:00 / 0:00"
+        timeText.setTextColor(Color.WHITE); timeText.textSize = 13f
+        timeText.setPadding(dp(4), dp(6), dp(8), dp(2))
         timeText.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         timeText.setOnClickListener { showRemaining = !showRemaining; updateProgress() }
-        val fsBtn = TextView(this); fsBtn.text = "⛶"; fsBtn.textSize = 24f; fsBtn.setTextColor(Color.WHITE)
-        fsBtn.setPadding(dp(12), dp(4), dp(4), dp(4))
+        fsBtn = ImageButton(this)
+        fsBtn.setImageResource(R.drawable.ic_fullscreen)
+        fsBtn.setBackgroundColor(Color.TRANSPARENT)
+        fsBtn.setPadding(dp(10), dp(6), dp(10), dp(2))
+        fsBtn.layoutParams = LinearLayout.LayoutParams(dp(44), dp(40))
         fsBtn.setOnClickListener { toggleFullscreen() }
         row.addView(timeText); row.addView(fsBtn)
         bottom.addView(row)
 
         seek = SeekBar(this); seek.max = 1000
-        seek.progressDrawable.setTint(Color.parseColor("#16A34A")) // played: dark/green
-        seek.thumb.setTint(Color.WHITE)
-        seek.backgroundTintList = android.content.res.ColorStateList.valueOf(Color.argb(120, 255, 255, 255)) // rest: light
+        seek.progressDrawable = getDrawable(R.drawable.seek_progress)
+        seek.thumb = getDrawable(R.drawable.seek_thumb)
+        seek.splitTrack = false
+        seek.setPadding(dp(8), dp(6), dp(8), dp(10))
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar, prog: Int, fromUser: Boolean) {
-                if (fromUser) { val p = player; if (p != null && p.duration > 0) updateTimeLabel(p.duration * prog / 1000, p.duration) }
+                if (fromUser) {
+                    val p = player
+                    if (p != null && p.duration > 0) {
+                        val pos = p.duration * prog / 1000
+                        updateTimeLabel(pos, p.duration)
+                        scrubBubble.text = fmt(pos)
+                        val x = sb.left + sb.paddingLeft +
+                            (sb.width - sb.paddingLeft - sb.paddingRight) * prog / 1000f
+                        scrubBubble.translationX =
+                            (x - scrubBubble.width / 2f).coerceIn(0f, (videoBox.width - scrubBubble.width).toFloat())
+                    }
+                }
             }
-            override fun onStartTrackingTouch(sb: SeekBar) { seeking = true; handler.removeCallbacks(hideRunnable) }
+            override fun onStartTrackingTouch(sb: SeekBar) {
+                seeking = true; handler.removeCallbacks(hideRunnable)
+                scrubBubble.visibility = View.VISIBLE
+            }
             override fun onStopTrackingTouch(sb: SeekBar) {
-                seeking = false
+                seeking = false; scrubBubble.visibility = View.GONE
                 val p = player; if (p != null && p.duration > 0) p.seekTo(p.duration * sb.progress / 1000)
                 scheduleHide()
             }
@@ -185,135 +246,433 @@ class PlayerActivity : Activity() {
         bottom.addView(seek)
         controls.addView(bottom)
 
-        spinner = ProgressBar(this); spinner.layoutParams = FrameLayout.LayoutParams(-2, -2, Gravity.CENTER)
-        root.addView(spinner)
+        // Scrub time bubble (timeline টানলে উপরে সময়)
+        scrubBubble = TextView(this)
+        scrubBubble.setTextColor(Color.WHITE); scrubBubble.textSize = 14f
+        scrubBubble.typeface = Typeface.DEFAULT_BOLD
+        val bubbleBg = GradientDrawable(); bubbleBg.cornerRadius = dp(6).toFloat()
+        bubbleBg.setColor(Color.argb(200, 33, 33, 33))
+        scrubBubble.background = bubbleBg
+        scrubBubble.setPadding(dp(10), dp(5), dp(10), dp(5))
+        scrubBubble.visibility = View.GONE
+        scrubBubble.layoutParams = FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START)
+            .apply { bottomMargin = dp(64) }
+        controls.addView(scrubBubble)
+
+        // Loading spinner: সাদা, YouTube style
+        spinner = ProgressBar(this)
+        spinner.indeterminateTintList = ColorStateList.valueOf(Color.WHITE)
+        spinner.layoutParams = FrameLayout.LayoutParams(dp(52), dp(52), Gravity.CENTER)
+        videoBox.addView(spinner)
         status = TextView(this); status.setTextColor(Color.WHITE); status.textSize = 15f
         status.gravity = Gravity.CENTER; status.text = "ভিডিও লোড হচ্ছে…"
-        status.setPadding(dp(48), dp(140), dp(48), 0)
+        status.setPadding(dp(48), dp(96), dp(48), 0)
         status.layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.CENTER)
-        root.addView(status)
+        videoBox.addView(status)
+
+        // ---- Portrait-এ video-র নিচে title (YouTube style) ----
+        belowBox = LinearLayout(this); belowBox.orientation = LinearLayout.VERTICAL
+        belowBox.setBackgroundColor(Color.BLACK)
+        belowBox.setPadding(dp(16), dp(14), dp(16), dp(14))
+        belowBox.layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.TOP)
+        belowTitle = TextView(this); belowTitle.text = passedTitle
+        belowTitle.setTextColor(Color.WHITE); belowTitle.textSize = 17f
+        belowTitle.typeface = Typeface.DEFAULT_BOLD
+        belowTitle.maxLines = 2
+        belowBox.addView(belowTitle)
+        val belowSub = TextView(this); belowSub.text = "MedAtlas"
+        belowSub.setTextColor(Color.parseColor("#AAAAAA")); belowSub.textSize = 13f
+        belowSub.setPadding(0, dp(6), 0, 0)
+        belowBox.addView(belowSub)
+        root.addView(belowBox)
+
         setContentView(root)
+
+        // Portrait / landscape অনুযায়ী video area-র আকার
+        root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, orr, ob ->
+            val w = r - l; val h = b - t
+            if (w > 0 && h > 0 && (w != orr - ol || h != ob - ot)) applyLayout(w, h)
+        }
 
         player = ExoPlayer.Builder(this).build().also { p ->
             pv.player = p
             p.addListener(object : Player.Listener {
-                override fun onIsPlayingChanged(isPlaying: Boolean) { refreshPlayIcon(); scheduleHide() }
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    refreshPlayIcon(); scheduleHide()
+                }
                 override fun onPlaybackStateChanged(state: Int) {
-                    if (state == Player.STATE_BUFFERING) spinner.visibility = View.VISIBLE
-                    else if (state == Player.STATE_READY) spinner.visibility = View.GONE
+                    spinner.visibility =
+                        if (state == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
+                    if (state == Player.STATE_READY) status.visibility = View.GONE
+                }
+                override fun onPlayerError(error: PlaybackException) {
+                    // Cached URL expire হলে একবার fresh URL এনে আবার চালাও
+                    if (!retriedFresh) {
+                        retriedFresh = true
+                        StreamCache.invalidate(videoId)
+                        spinner.visibility = View.VISIBLE
+                        load(keepPosition = true)
+                    } else {
+                        spinner.visibility = View.GONE
+                        status.visibility = View.VISIBLE
+                        status.text = "ভিডিওটা চালানো গেল না।\nBack চাপলে আগের page-এ ফিরে যাবেন।"
+                    }
                 }
             })
         }
         handler.post(tick)
-        load(videoId)
+        load(keepPosition = false)
+    }
+
+    private fun applyLayout(w: Int, h: Int) {
+        isLandscape = w > h
+        val videoH = if (isLandscape) h else w * 9 / 16
+        val lp = videoBox.layoutParams as FrameLayout.LayoutParams
+        if (lp.height != videoH) { lp.height = videoH; videoBox.layoutParams = lp }
+        val blp = belowBox.layoutParams as FrameLayout.LayoutParams
+        blp.topMargin = videoH; belowBox.layoutParams = blp
+        belowBox.visibility = if (isLandscape) View.GONE else View.VISIBLE
+        fsBtn.setImageResource(
+            if (isLandscape) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen)
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = if (isLandscape)
+            View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        else View.SYSTEM_UI_FLAG_LAYOUT_STABLE
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
     private fun setControls(show: Boolean) {
-        controls.visibility = if (show) View.VISIBLE else View.GONE
-        if (show) scheduleHide() else handler.removeCallbacks(hideRunnable)
+        if (show) {
+            controls.visibility = View.VISIBLE
+            controls.alpha = 0f
+            controls.animate().alpha(1f).setDuration(180).start()
+            scheduleHide()
+        } else {
+            handler.removeCallbacks(hideRunnable)
+            controls.animate().alpha(0f).setDuration(220)
+                .withEndAction { controls.visibility = View.GONE }.start()
+        }
     }
+
     private fun scheduleHide() {
         handler.removeCallbacks(hideRunnable)
         if (player?.isPlaying == true && controls.visibility == View.VISIBLE)
             handler.postDelayed(hideRunnable, 3000)
     }
-    private fun refreshPlayIcon() { playBtn.text = if (player?.isPlaying == true) "⏸" else "▶" }
+
+    private fun refreshPlayIcon() {
+        playBtn.setImageResource(
+            if (player?.isPlaying == true) R.drawable.ic_pause else R.drawable.ic_play)
+    }
+
+    private fun showSeekFeedback(forward: Boolean) {
+        val w = videoBox.width; val h = videoBox.height
+        seekFeedback.text = if (forward) "»\n+১০ সেকেন্ড" else "«\n-১০ সেকেন্ড"
+        val lp = FrameLayout.LayoutParams(w / 2, h, if (forward) Gravity.END else Gravity.START)
+        seekFeedback.layoutParams = lp
+        seekFeedback.visibility = View.VISIBLE
+        seekFeedback.alpha = 1f
+        seekFeedback.animate().alpha(0f).setDuration(500).setStartDelay(250)
+            .withEndAction { seekFeedback.visibility = View.GONE }.start()
+    }
 
     private fun fmt(ms: Long): String {
         val s = (ms / 1000).coerceAtLeast(0)
         return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s % 3600) / 60, s % 60)
         else "%d:%02d".format(s / 60, s % 60)
     }
+
     private fun updateTimeLabel(pos: Long, dur: Long) {
-        timeText.text = if (showRemaining) "${fmt(pos)} / -${fmt(dur - pos)}" else "${fmt(pos)} / ${fmt(dur)}"
+        timeText.text =
+            if (showRemaining) "${fmt(pos)} / -${fmt(dur - pos)}" else "${fmt(pos)} / ${fmt(dur)}"
     }
+
     private fun updateProgress() {
         val p = player ?: return
         if (p.duration > 0) {
-            if (!seeking) seek.progress = (p.currentPosition * 1000 / p.duration).toInt()
-            if (!seeking) updateTimeLabel(p.currentPosition, p.duration)
+            if (!seeking) {
+                seek.progress = (p.currentPosition * 1000 / p.duration).toInt()
+                seek.secondaryProgress = (p.bufferedPosition * 1000 / p.duration).toInt()
+                updateTimeLabel(p.currentPosition, p.duration)
+            }
         }
     }
 
-    private var landscape = true
     private fun toggleFullscreen() {
-        landscape = !landscape
-        requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-        // immersive
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
-            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        requestedOrientation = if (isLandscape)
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (isLandscape) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        } else super.onBackPressed()
+    }
+
+    // ---------- YouTube-style bottom sheet popup ----------
+    private fun sheet(build: (LinearLayout, Dialog) -> Unit) {
+        handler.removeCallbacks(hideRunnable)
+        val dialog = Dialog(this, R.style.BottomSheetDialog)
+        val container = LinearLayout(this); container.orientation = LinearLayout.VERTICAL
+        val bg = GradientDrawable()
+        bg.setColor(Color.parseColor("#212121"))
+        bg.cornerRadii = floatArrayOf(
+            dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(),
+            0f, 0f, 0f, 0f)
+        container.background = bg
+        container.setPadding(0, dp(10), 0, dp(18))
+        // Drag handle
+        val handle = View(this)
+        val hb = GradientDrawable(); hb.cornerRadius = dp(2).toFloat()
+        hb.setColor(Color.parseColor("#666666")); handle.background = hb
+        handle.layoutParams = LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(10)
+        }
+        container.addView(handle)
+        build(container, dialog)
+        val scroll = ScrollView(this)
+        scroll.addView(container)
+        dialog.setContentView(scroll)
+        dialog.setOnDismissListener { scheduleHide() }
+        dialog.show()
+        dialog.window?.let { win ->
+            win.setLayout(-1, -2)
+            win.setGravity(Gravity.BOTTOM)
+            win.setBackgroundDrawableResource(android.R.color.transparent)
+        }
+    }
+
+    private fun sheetTitle(parent: LinearLayout, text: String) {
+        val t = TextView(this); t.text = text
+        t.setTextColor(Color.WHITE); t.textSize = 16f
+        t.typeface = Typeface.DEFAULT_BOLD
+        t.setPadding(dp(20), dp(6), dp(20), dp(10))
+        parent.addView(t)
+    }
+
+    /** Settings row: icon + label + value + chevron (YouTube style) */
+    private fun sheetRow(
+        parent: LinearLayout, iconRes: Int, label: String, value: String,
+        onClick: () -> Unit
+    ) {
+        val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(dp(20), 0, dp(12), 0)
+        row.layoutParams = LinearLayout.LayoutParams(-1, dp(56))
+        row.isClickable = true
+        val ta = obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground))
+        row.background = ta.getDrawable(0); ta.recycle()
+        val icon = ImageView(this); icon.setImageResource(iconRes)
+        icon.layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
+        row.addView(icon)
+        val lab = TextView(this); lab.text = label
+        lab.setTextColor(Color.WHITE); lab.textSize = 15f
+        lab.setPadding(dp(18), 0, dp(8), 0)
+        lab.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        row.addView(lab)
+        val valText = TextView(this); valText.text = value
+        valText.setTextColor(Color.parseColor("#AAAAAA")); valText.textSize = 14f
+        row.addView(valText)
+        val chev = ImageView(this); chev.setImageResource(R.drawable.ic_chevron_right)
+        chev.alpha = 0.7f
+        chev.layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+        row.addView(chev)
+        row.setOnClickListener { onClick() }
+        parent.addView(row)
+    }
+
+    /** Quality / speed row: check mark + label (YouTube style) */
+    private fun sheetChoiceRow(
+        parent: LinearLayout, label: String, selected: Boolean, onClick: () -> Unit
+    ) {
+        val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(dp(20), 0, dp(20), 0)
+        row.layoutParams = LinearLayout.LayoutParams(-1, dp(52))
+        row.isClickable = true
+        val ta = obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground))
+        row.background = ta.getDrawable(0); ta.recycle()
+        val check = ImageView(this); check.setImageResource(R.drawable.ic_check)
+        check.visibility = if (selected) View.VISIBLE else View.INVISIBLE
+        check.layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+        row.addView(check)
+        val lab = TextView(this); lab.text = label
+        lab.setTextColor(Color.WHITE); lab.textSize = 15f
+        if (selected) lab.typeface = Typeface.DEFAULT_BOLD
+        lab.setPadding(dp(18), 0, 0, 0)
+        row.addView(lab)
+        row.setOnClickListener { onClick() }
+        parent.addView(row)
+    }
+
+    private fun speedLabel(s: Float): String =
+        if (s == s.toInt().toFloat()) "${s.toInt()}.0x" else "${s}x"
 
     private fun showSettings() {
-        handler.removeCallbacks(hideRunnable)
-        val items = arrayOf("Quality${currentQuality?.let { "  (${it.label})" } ?: ""}", "Playback speed  (${speed}x)")
-        AlertDialog.Builder(this).setTitle("Settings").setItems(items) { _, i ->
-            if (i == 0) showQuality() else showSpeed()
-        }.setOnDismissListener { scheduleHide() }.show()
-    }
-    private fun showQuality() {
-        if (qualities.isEmpty()) { toast("Quality এখনো আসেনি"); return }
-        val labels = qualities.map { if (it == currentQuality) "● ${it.label}" else "   ${it.label}" }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Quality").setItems(labels) { _, i -> play(qualities[i], true) }.show()
-    }
-    private fun showSpeed() {
-        val speeds = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f, 3.5f, 4f)
-        val labels = speeds.map { if (it == speed) "● ${it}x" else "   ${it}x" }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Playback speed").setItems(labels) { _, i ->
-            speed = speeds[i]; player?.playbackParameters = PlaybackParameters(speed)
-        }.show()
+        sheet { container, dialog ->
+            sheetRow(container, R.drawable.ic_tune, "Quality",
+                currentQuality?.label ?: "Auto") {
+                dialog.dismiss(); showQuality()
+            }
+            sheetRow(container, R.drawable.ic_speed, "Playback speed", speedLabel(speed)) {
+                dialog.dismiss(); showSpeed()
+            }
+        }
     }
 
-    private fun load(videoId: String) {
+    private fun showQuality() {
+        if (qualities.isEmpty()) { toast("Quality এখনো আসেনি"); return }
+        sheet { container, dialog ->
+            sheetTitle(container, "Quality")
+            qualities.forEach { q ->
+                val label = if (q.height >= 720) "${q.label} HD" else q.label
+                sheetChoiceRow(container, label, q == currentQuality) {
+                    dialog.dismiss(); play(q, keepPosition = true)
+                }
+            }
+        }
+    }
+
+    private fun showSpeed() {
+        // YouTube-এর মতো: মাঝখানে speed, নিচে - slider +
+        sheet { container, dialog ->
+            sheetTitle(container, "Playback speed")
+            val value = TextView(this)
+            value.setTextColor(Color.WHITE); value.textSize = 28f
+            value.typeface = Typeface.DEFAULT_BOLD
+            value.gravity = Gravity.CENTER
+            value.text = "%.2fx".format(speed)
+            value.setPadding(0, dp(4), 0, dp(10))
+            container.addView(value)
+
+            val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(dp(16), 0, dp(16), dp(8))
+
+            // 0.25x .. 4.00x, ধাপ 0.05x (YouTube-এর মতো)
+            val slider = SeekBar(this)
+            slider.max = 75
+            slider.progress = ((speed - 0.25f) / 0.05f).toInt().coerceIn(0, 75)
+            slider.progressDrawable = getDrawable(R.drawable.seek_progress)
+            slider.thumb = getDrawable(R.drawable.seek_thumb)
+            slider.splitTrack = false
+            slider.setPadding(dp(8), dp(12), dp(8), dp(12))
+            slider.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+
+            fun applySpeed(v: Float) {
+                speed = (v * 20).toInt() / 20f  // 0.05-এর ধাপে রাখা
+                value.text = "%.2fx".format(speed)
+                player?.playbackParameters = PlaybackParameters(speed)
+            }
+            slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, prog: Int, fromUser: Boolean) {
+                    if (fromUser) applySpeed(0.25f + prog * 0.05f)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar) {}
+                override fun onStopTrackingTouch(sb: SeekBar) {}
+            })
+
+            fun stepButton(iconRes: Int, delta: Float): ImageButton {
+                val b = ImageButton(this)
+                b.setImageResource(iconRes)
+                b.setBackgroundColor(Color.TRANSPARENT)
+                b.setPadding(dp(10), dp(10), dp(10), dp(10))
+                b.layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+                b.setOnClickListener {
+                    val next = (speed + delta).coerceIn(0.25f, 4f)
+                    slider.progress = ((next - 0.25f) / 0.05f).toInt().coerceIn(0, 75)
+                    applySpeed(next)
+                }
+                return b
+            }
+            row.addView(stepButton(R.drawable.ic_remove, -0.05f))
+            row.addView(slider)
+            row.addView(stepButton(R.drawable.ic_add, 0.05f))
+            container.addView(row)
+
+            val labels = LinearLayout(this); labels.orientation = LinearLayout.HORIZONTAL
+            labels.setPadding(dp(72), 0, dp(72), dp(4))
+            listOf("0.25x", "1x", "2x", "3x", "4x").forEachIndexed { i, lab ->
+                val tv = TextView(this); tv.text = lab
+                tv.setTextColor(Color.parseColor("#AAAAAA")); tv.textSize = 12f
+                tv.gravity = when (i) { 0 -> Gravity.START; 4 -> Gravity.END; else -> Gravity.CENTER }
+                tv.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                labels.addView(tv)
+            }
+            container.addView(labels)
+        }
+    }
+
+    // ---------- Stream loading (preload cache থাকলে সাথে সাথে) ----------
+    private fun load(keepPosition: Boolean) {
+        val cached = StreamCache.get(videoId)
+        if (cached != null) {
+            onStreams(cached, keepPosition)
+            return
+        }
+        spinner.visibility = View.VISIBLE
         Thread {
             try {
-                NewPipe.init(OkDownloader(), Localization.DEFAULT)
-                val info = StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$videoId")
-                val audio = info.audioStreams.maxByOrNull { it.averageBitrate }?.content
-                val list = mutableListOf<Quality>()
-                info.videoStreams.forEach { s -> if (s.height > 0) list.add(Quality("${s.height}p", s.height, s.content, null)) }
-                if (audio != null) info.videoOnlyStreams.forEach { s -> if (s.height > 0) list.add(Quality("${s.height}p", s.height, s.content, audio)) }
-                // Only qualities that actually exist on server, one per height (prefer video-only+audio for >360)
-                qualities = list.groupBy { it.height }.map { (_, v) -> v.maxByOrNull { if (it.audioUrl != null) 1 else 0 }!! }
-                    .sortedByDescending { it.height }
-                if (qualities.isEmpty()) throw Exception("কোনো stream পাওয়া যায়নি")
-                runOnUiThread {
-                    if (titleText.text.isNullOrBlank()) titleText.text = info.name ?: ""
-                    spinner.visibility = View.GONE; status.visibility = View.GONE
-                    val start = qualities.firstOrNull { it.height == 720 }
-                        ?: qualities.filter { it.height <= 720 }.maxByOrNull { it.height } ?: qualities.last()
-                    play(start, false)
-                }
+                val result = StreamCache.fetch(videoId)
+                runOnUiThread { onStreams(result, keepPosition) }
             } catch (e: Exception) {
                 runOnUiThread {
                     spinner.visibility = View.GONE
-                    status.text = "নিজের player-এ ভিডিওটা চালানো গেল না।\n${e.message ?: e.javaClass.simpleName}\n\nBack চাপলে website-এর player-এ ফিরে যাবেন।"
+                    status.visibility = View.VISIBLE
+                    status.text = "নিজের player-এ ভিডিওটা চালানো গেল না।\n" +
+                        "${e.message ?: e.javaClass.simpleName}\n\n" +
+                        "Back চাপলে আগের page-এ ফিরে যাবেন।"
                 }
             }
         }.start()
+    }
+
+    private fun onStreams(result: CachedStreams, keepPosition: Boolean) {
+        qualities = result.qualities
+        if (titleText.text.isNullOrBlank() && result.title.isNotBlank()) {
+            titleText.text = result.title
+            belowTitle.text = result.title
+        }
+        status.visibility = View.GONE
+        val start = currentQuality?.let { cur ->
+            qualities.firstOrNull { it.height == cur.height }
+        } ?: qualities.firstOrNull { it.height == 720 }
+            ?: qualities.filter { it.height <= 720 }.maxByOrNull { it.height }
+            ?: qualities.last()
+        play(start, keepPosition)
     }
 
     private fun play(q: Quality, keepPosition: Boolean) {
         val p = player ?: return
         currentQuality = q
         val pos = if (keepPosition) p.currentPosition else 0L
-        val wasPlaying = if (keepPosition) p.isPlaying else true
-        val factory = DefaultHttpDataSource.Factory().setUserAgent(OkDownloader.UA).setAllowCrossProtocolRedirects(true)
-        val vs = ProgressiveMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(Uri.parse(q.videoUrl)))
-        val src = if (q.audioUrl != null) MergingMediaSource(vs,
-            ProgressiveMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(Uri.parse(q.audioUrl)))) else vs
-        p.setMediaSource(src); p.prepare(); p.seekTo(pos)
+        val wasPlaying = if (keepPosition) p.playWhenReady else true
+        val factory = DefaultHttpDataSource.Factory()
+            .setUserAgent(OkDownloader.UA).setAllowCrossProtocolRedirects(true)
+        val vs = ProgressiveMediaSource.Factory(factory)
+            .createMediaSource(MediaItem.fromUri(Uri.parse(q.videoUrl)))
+        val src = if (q.audioUrl != null) MergingMediaSource(
+            vs, ProgressiveMediaSource.Factory(factory)
+                .createMediaSource(MediaItem.fromUri(Uri.parse(q.audioUrl))))
+        else vs
+        p.setMediaSource(src); p.prepare()
+        if (pos > 0) p.seekTo(pos)
         p.playbackParameters = PlaybackParameters(speed)
         p.playWhenReady = wasPlaying
-        if (keepPosition) toast(q.label)
+        refreshPlayIcon()
         scheduleHide()
     }
 
     override fun onStop() { super.onStop(); player?.pause() }
-    override fun onDestroy() { handler.removeCallbacksAndMessages(null); player?.release(); player = null; super.onDestroy() }
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        player?.release(); player = null
+        super.onDestroy()
+    }
 }

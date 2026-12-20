@@ -108,6 +108,9 @@ class MainActivity : Activity() {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))); true
                 } catch (e: Exception) { false }
             }
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                injectVideoHook(view)
+            }
             override fun onPageFinished(view: WebView, url: String) {
                 splash.visibility = View.GONE
                 progress.visibility = View.GONE
@@ -166,8 +169,13 @@ class MainActivity : Activity() {
             }
         }
         web.addJavascriptInterface(object {
-            @JavascriptInterface fun openVideo(id: String) {
-                runOnUiThread { openNativePlayer(id) }
+            @JavascriptInterface fun openVideo(id: String, title: String) {
+                runOnUiThread { openNativePlayer(id, title) }
+            }
+            // Class page খুললেই stream URL background-এ বের করে রাখা —
+            // play চাপ দিলে সাথে সাথে চলবে, loading-এ অপেক্ষা নয়।
+            @JavascriptInterface fun preloadVideo(id: String) {
+                StreamCache.preload(id)
             }
         }, "MedAtlasApp")
         if (savedInstanceState != null) web.restoreState(savedInstanceState) else web.loadUrl(home)
@@ -185,31 +193,64 @@ class MainActivity : Activity() {
         return null
     }
 
-    private fun openNativePlayer(id: String) {
-        startActivity(Intent(this, PlayerActivity::class.java).putExtra("videoId", id))
+    private fun openNativePlayer(id: String, title: String = "") {
+        StreamCache.preload(id)
+        startActivity(Intent(this, PlayerActivity::class.java)
+            .putExtra("videoId", id).putExtra("title", title))
     }
 
     private fun injectVideoHook(view: WebView) {
+        // Class page-এ YouTube iframe-এর বদলে নিজের thumbnail + play button।
+        // YouTube-এর logo/title/"Watch on YouTube" কিছুই দেখা যাবে না;
+        // thumbnail বা play button-এ চাপ দিলে native player খুলবে।
         val js = """
         (function(){
-          if (window.__medatlasHook) return; window.__medatlasHook = true;
+          if (window.__medatlasHook) { if (window.__medatlasScan) window.__medatlasScan(); return; }
+          window.__medatlasHook = true;
+          function replace(f, id){
+            try { MedAtlasApp.preloadVideo(id); } catch(e) {}
+            var title = f.title || '';
+            var box = document.createElement('div');
+            box.dataset.medatlasThumb = id;
+            var radius = '12px';
+            try { radius = getComputedStyle(f).borderRadius || radius; } catch(e) {}
+            box.style.cssText = 'position:relative;width:100%;aspect-ratio:16/9;background:#000;overflow:hidden;cursor:pointer;border-radius:' + radius + ';';
+            var img = document.createElement('img');
+            img.alt = title;
+            img.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;';
+            img.onerror = function(){ img.onerror = null; img.src = 'https://i.ytimg.com/vi/' + id + '/hqdefault.jpg'; };
+            img.onload = function(){
+              if (img.naturalWidth <= 120 && img.src.indexOf('maxresdefault') > -1)
+                img.src = 'https://i.ytimg.com/vi/' + id + '/hqdefault.jpg';
+            };
+            img.src = 'https://i.ytimg.com/vi/' + id + '/maxresdefault.jpg';
+            box.appendChild(img);
+            var btn = document.createElement('div');
+            btn.style.cssText = 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:68px;height:68px;border-radius:50%;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;pointer-events:none;';
+            btn.innerHTML = '<svg width="40" height="40" viewBox="0 0 24 24" fill="#fff"><path d="M8 5v14l11-7z"/></svg>';
+            box.appendChild(btn);
+            box.onclick = function(e){
+              e.preventDefault(); e.stopPropagation();
+              try { MedAtlasApp.openVideo(id, title); } catch(err) {}
+            };
+            if (f.parentNode) f.parentNode.replaceChild(box, f);
+          }
           function hook(){
+            if (!document.body) return;
             document.querySelectorAll('iframe').forEach(function(f){
-              var src = f.src || '';
+              var src = f.src || f.getAttribute('src') || '';
               var m = src.match(/youtube(?:-nocookie)?\.com\/embed\/([A-Za-z0-9_-]{11})/);
-              if(!m || f.dataset.medatlasHooked) return;
-              f.dataset.medatlasHooked = '1';
-              var parent = f.parentElement; if(!parent) return;
-              if(getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
-              var ov = document.createElement('div');
-              ov.style.cssText = 'position:absolute;inset:0;z-index:9999;cursor:pointer;background:transparent;';
-              ov.title = 'MedAtlas player-এ চালান';
-              ov.onclick = function(e){ e.preventDefault(); e.stopPropagation(); MedAtlasApp.openVideo(m[1]); };
-              parent.appendChild(ov);
+              if (!m) return;
+              replace(f, m[1]);
             });
           }
-          hook(); setInterval(hook, 1200);
-          new MutationObserver(hook).observe(document.body, {childList:true, subtree:true});
+          window.__medatlasScan = hook;
+          hook(); setInterval(hook, 800);
+          if (document.body) new MutationObserver(hook).observe(document.body, {childList:true, subtree:true});
+          else document.addEventListener('DOMContentLoaded', function(){
+            hook();
+            new MutationObserver(hook).observe(document.body, {childList:true, subtree:true});
+          });
         })();
         """.trimIndent()
         view.evaluateJavascript(js, null)
