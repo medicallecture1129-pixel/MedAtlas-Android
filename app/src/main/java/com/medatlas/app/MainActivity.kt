@@ -44,6 +44,11 @@ class MainActivity : Activity() {
     private var lastRect = intArrayOf(0, 0, 0, 0) // left, top, width, height (px)
     private var mainFrameFailed = false
     private lateinit var splashProgress: ProgressBar
+    // Seamless opening: splash সরে শুধু website appReady() জানালে
+    // (page + login যাচাই শেষ) — মাঝখানে দ্বিতীয় loading নয়।
+    private var splashDone = false
+    private val splashHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val splashFallback = Runnable { hideSplash() }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -160,7 +165,7 @@ class MainActivity : Activity() {
         s.displayZoomControls = false
         s.cacheMode = WebSettings.LOAD_NO_CACHE // always fresh bundle: HTTP cache served old site (OMR/mistake/results stale) despite SW block
         // App-only access marker: website এই চিহ্ন দেখলেই খোলে, browser-এ block
-        s.userAgentString = s.userAgentString + " MedAtlasApp/4.6 5ab4150d1b02a13cede5eda3"
+        s.userAgentString = s.userAgentString + " MedAtlasApp/4.7 5ab4150d1b02a13cede5eda3"
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
 
@@ -217,8 +222,15 @@ class MainActivity : Activity() {
                 if (mainFrameFailed || url.startsWith("about:")) {
                     showOffline(); return
                 }
-                if (::splashProgress.isInitialized) splashProgress.progress = 100
-                splash.visibility = View.GONE
+                // Page load শেষ, কিন্তু splash এখনো থাকবে — website
+                // login যাচাই শেষ করে appReady() জানালে তবেই সরবে।
+                // Signal না এলে (পুরনো bundle/JS error) 6s পর fallback।
+                if (!splashDone) {
+                    if (::splashProgress.isInitialized)
+                        splashProgress.progress = maxOf(splashProgress.progress, 90)
+                    splashHandler.removeCallbacks(splashFallback)
+                    splashHandler.postDelayed(splashFallback, 6000)
+                }
                 offline.visibility = View.GONE
                 web.visibility = View.VISIBLE
                 progress.visibility = View.GONE
@@ -258,7 +270,8 @@ class MainActivity : Activity() {
         web.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, p: Int) {
                 // Splash slider: load যত এগোয় তত ভরে, 100% = load শেষ
-                if (::splashProgress.isInitialized) splashProgress.progress = p
+                if (!splashDone && ::splashProgress.isInitialized)
+                    splashProgress.progress = minOf(p * 90 / 100, 90)
             }
             override fun onShowFileChooser(
                 view: WebView, cb: ValueCallback<Array<Uri>>,
@@ -323,6 +336,9 @@ class MainActivity : Activity() {
             @JavascriptInterface fun preloadVideo(id: String) {
                 StreamCache.preload(id)
             }
+            @JavascriptInterface fun appReady() {
+                runOnUiThread { hideSplash() }
+            }
             @JavascriptInterface fun openDownloads() {
                 runOnUiThread { this@MainActivity.openDownloads() }
             }
@@ -349,8 +365,22 @@ class MainActivity : Activity() {
         startActivity(Intent(this, DownloadsActivity::class.java))
     }
 
+    /** Splash সরানো: slider 100% হয়ে মসৃণ fade-এ তৈরি screen আসে। */
+    private fun hideSplash() {
+        if (splashDone) return
+        splashDone = true
+        splashHandler.removeCallbacks(splashFallback)
+        if (::splashProgress.isInitialized) splashProgress.progress = 100
+        splash.animate().alpha(0f).setDuration(280).withEndAction {
+            splash.visibility = View.GONE
+            splash.alpha = 1f
+        }.start()
+    }
+
     /** Custom offline screen — কোনো URL/link দেখা যায় না। */
     private fun showOffline() {
+        splashDone = true
+        splashHandler.removeCallbacks(splashFallback)
         splash.visibility = View.GONE
         progress.visibility = View.GONE
         web.visibility = View.INVISIBLE
@@ -364,9 +394,12 @@ class MainActivity : Activity() {
             showOffline(); return
         }
         mainFrameFailed = false
+        splashDone = false
         offline.visibility = View.GONE
         if (::splashProgress.isInitialized) splashProgress.progress = 0
+        splash.alpha = 1f
         splash.visibility = View.VISIBLE
+        splash.bringToFront()
         web.visibility = View.VISIBLE
         web.loadUrl(home + "/?v=" + System.currentTimeMillis())
     }
@@ -648,7 +681,10 @@ class MainActivity : Activity() {
         text.setTextColor(Color.WHITE); text.textSize = 16f
         text.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         val reload = Button(this); reload.text = "Reload"
-        reload.setOnClickListener { hideBanner(); web.clearCache(true); web.loadUrl(home + "/?v=" + System.currentTimeMillis()) }
+        reload.setOnClickListener { hideBanner(); splashDone = false
+            if (::splashProgress.isInitialized) splashProgress.progress = 0
+            splash.alpha = 1f; splash.visibility = View.VISIBLE; splash.bringToFront()
+            web.clearCache(true); web.loadUrl(home + "/?v=" + System.currentTimeMillis()) }
         val close = Button(this); close.text = "✕"
         close.setOnClickListener { hideBanner() }
         bar.addView(text); bar.addView(reload); bar.addView(close)

@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.medatlas.app"
     compileSdk = 34
-    defaultConfig { applicationId = "com.medatlas.app"; minSdk = 24; targetSdk = 34; versionCode = 19; versionName = "4.6"; multiDexEnabled = true }
+    defaultConfig { applicationId = "com.medatlas.app"; minSdk = 24; targetSdk = 34; versionCode = 20; versionName = "4.7"; multiDexEnabled = true }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions { isCoreLibraryDesugaringEnabled = true; sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
