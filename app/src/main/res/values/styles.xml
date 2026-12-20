@@ -11,7 +11,7 @@
         <item name="android:windowIsFloating">false</item>
         <item name="android:windowAnimationStyle">@style/BottomSheetAnim</item>
         <item name="android:backgroundDimEnabled">true</item>
-        <item name="android:backgroundDimAmount">0.45</item>
+        <item name="android:backgroundDimAmount">0.55</item>
     </style>
     <style name="BottomSheetAnim">
         <item name="android:windowEnterAnimation">@anim/slide_up</item>

@@ -285,8 +285,7 @@ class MainActivity : Activity() {
         applyInlineRect()
         pv.visibility = View.VISIBLE
         pv.bringToFront()
-        // শুধু player চালু থাকা অবস্থায় screenshot/screen-record block
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // Testing phase: screenshot/screen-record block নেই (Abd পরে বললে যোগ হবে)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         pv.start(id, title, playlist)
     }
@@ -353,7 +352,6 @@ class MainActivity : Activity() {
         rootLayout.removeView(pv)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         playerOffscreen = false
-        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         web.evaluateJavascript(
             "if(window.__medatlasStopTracking)window.__medatlasStopTracking();", null)

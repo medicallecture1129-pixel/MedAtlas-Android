@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Demo sheet: transform .28s cubic-bezier(.32,.72,.24,1) -->
 <set xmlns:android="http://schemas.android.com/apk/res/android">
-    <translate android:fromYDelta="100%" android:toYDelta="0%" android:duration="220"
+    <translate android:fromYDelta="105%" android:toYDelta="0%" android:duration="280"
         android:interpolator="@android:anim/decelerate_interpolator"/>
 </set>
