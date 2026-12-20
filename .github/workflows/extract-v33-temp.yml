@@ -1,0 +1,67 @@
+name: Temporary extract v3.3
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Extract zip as exact tree and commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP="MedAtlas-Android-v3.zip"
+          test -f "$ZIP"
+          rm -rf /tmp/medatlas-extract
+          mkdir -p /tmp/medatlas-extract
+          unzip -q "$ZIP" -d /tmp/medatlas-extract
+          rm -rf /tmp/medatlas-extract/__MACOSX
+          find /tmp/medatlas-extract -name .DS_Store -delete
+          echo "Zip contents:"
+          find /tmp/medatlas-extract -type f | sort
+          SRC=/tmp/medatlas-extract
+          shopt -s dotglob nullglob
+          entries=(/tmp/medatlas-extract/*)
+          if [ "${#entries[@]}" -eq 1 ] && [ -d "${entries[0]}" ]; then
+            SRC="${entries[0]}"
+          fi
+          echo "Source root: $SRC"
+          test -d "$SRC/app"
+          test -f "$SRC/settings.gradle.kts"
+          PRESERVE_BUILD=""
+          if [ ! -f "$SRC/.github/workflows/build-apk.yml" ] && [ -f .github/workflows/build-apk.yml ]; then
+            cp .github/workflows/build-apk.yml /tmp/build-apk.yml.preserve
+            PRESERVE_BUILD=1
+            echo "Zip has no build-apk.yml; preserving existing Build APK workflow"
+          fi
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a "$SRC"/. .
+          rm -rf __MACOSX
+          find . -name .DS_Store -not -path './.git/*' -delete
+          rm -f MedAtlas-Android-v3.zip .github/workflows/extract-v33-temp.yml
+          if [ -n "$PRESERVE_BUILD" ]; then
+            mkdir -p .github/workflows
+            cp /tmp/build-apk.yml.preserve .github/workflows/build-apk.yml
+          fi
+          test -f .github/workflows/build-apk.yml
+          test ! -e MedAtlas-Android-v3.zip
+          test ! -e .github/workflows/extract-v33-temp.yml
+          echo "Final tree:"
+          find . -path ./.git -prune -o -type f -print | sort
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "Update MedAtlas Android to v3.3 inline player FLAG_SECURE SW fix"
+          git push origin HEAD:main
