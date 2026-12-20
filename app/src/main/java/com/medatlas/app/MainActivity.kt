@@ -12,10 +12,14 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.*
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.Button
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : Activity() {
     private lateinit var web: WebView
@@ -23,10 +27,13 @@ class MainActivity : Activity() {
     private lateinit var progress: ProgressBar
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private val home = "https://medicalmcqmaster.vercel.app"
+    private lateinit var rootLayout: FrameLayout
+    private var banner: LinearLayout? = null
+    private var lastUpdateCheck = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = FrameLayout(this)
+        val root = FrameLayout(this); rootLayout = root
         root.setBackgroundColor(Color.parseColor("#0B1220"))
 
         web = WebView(this)
@@ -43,9 +50,15 @@ class MainActivity : Activity() {
         splash = LinearLayout(this)
         splash.orientation = LinearLayout.VERTICAL
         splash.gravity = Gravity.CENTER
-        splash.setBackgroundColor(Color.parseColor("#0B1220"))
+        splash.setBackgroundColor(Color.parseColor("#020617"))
         splash.layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        val logo = ImageView(this)
+        logo.setImageResource(R.drawable.splash_logo)
+        val logoSize = (140 * resources.displayMetrics.density).toInt()
+        logo.layoutParams = LinearLayout.LayoutParams(logoSize, logoSize)
+        logo.scaleType = ImageView.ScaleType.FIT_CENTER
+        splash.addView(logo)
         val title = TextView(this)
         title.text = "MedAtlas"
         title.textSize = 34f
@@ -78,8 +91,12 @@ class MainActivity : Activity() {
 
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
-                val url = req.url.toString()
+                                val url = req.url.toString()
                 val host = req.url.host ?: ""
+                val vid = extractVideoId(url)
+                if (vid != null && (host.contains("youtube") || host.contains("youtu.be"))) {
+                    openNativePlayer(vid); return true
+                }
                 // Keep MedAtlas + auth + video embeds inside; open others externally
                 val inside = host.endsWith("medicalmcqmaster.vercel.app") ||
                     host.endsWith("firebaseapp.com") || host.endsWith("google.com") ||
@@ -94,6 +111,7 @@ class MainActivity : Activity() {
             override fun onPageFinished(view: WebView, url: String) {
                 splash.visibility = View.GONE
                 progress.visibility = View.GONE
+                injectVideoHook(view)
             }
             override fun onReceivedError(view: WebView, req: WebResourceRequest, err: WebResourceError) {
                 if (req.isForMainFrame) {
@@ -147,8 +165,97 @@ class MainActivity : Activity() {
                 try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
             }
         }
+        web.addJavascriptInterface(object {
+            @JavascriptInterface fun openVideo(id: String) {
+                runOnUiThread { openNativePlayer(id) }
+            }
+        }, "MedAtlasApp")
         if (savedInstanceState != null) web.restoreState(savedInstanceState) else web.loadUrl(home)
+        checkForUpdate()
     }
+
+
+    private fun extractVideoId(url: String): String? {
+        val patterns = listOf(
+            Regex("youtube(?:-nocookie)?\\.com/embed/([A-Za-z0-9_-]{11})"),
+            Regex("youtube\\.com/watch\\?[^#]*v=([A-Za-z0-9_-]{11})"),
+            Regex("youtu\\.be/([A-Za-z0-9_-]{11})"),
+            Regex("youtube\\.com/shorts/([A-Za-z0-9_-]{11})"))
+        for (r in patterns) r.find(url)?.let { return it.groupValues[1] }
+        return null
+    }
+
+    private fun openNativePlayer(id: String) {
+        startActivity(Intent(this, PlayerActivity::class.java).putExtra("videoId", id))
+    }
+
+    private fun injectVideoHook(view: WebView) {
+        val js = """
+        (function(){
+          if (window.__medatlasHook) return; window.__medatlasHook = true;
+          function hook(){
+            document.querySelectorAll('iframe').forEach(function(f){
+              var src = f.src || '';
+              var m = src.match(/youtube(?:-nocookie)?\.com\/embed\/([A-Za-z0-9_-]{11})/);
+              if(!m || f.dataset.medatlasHooked) return;
+              f.dataset.medatlasHooked = '1';
+              var parent = f.parentElement; if(!parent) return;
+              if(getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
+              var ov = document.createElement('div');
+              ov.style.cssText = 'position:absolute;inset:0;z-index:9999;cursor:pointer;background:transparent;';
+              ov.title = 'MedAtlas player-এ চালান';
+              ov.onclick = function(e){ e.preventDefault(); e.stopPropagation(); MedAtlasApp.openVideo(m[1]); };
+              parent.appendChild(ov);
+            });
+          }
+          hook(); setInterval(hook, 1200);
+          new MutationObserver(hook).observe(document.body, {childList:true, subtree:true});
+        })();
+        """.trimIndent()
+        view.evaluateJavascript(js, null)
+    }
+
+    private fun checkForUpdate() {
+        val now = System.currentTimeMillis()
+        if (now - lastUpdateCheck < 60_000) return
+        lastUpdateCheck = now
+        Thread {
+            try {
+                val conn = URL(home).openConnection() as HttpURLConnection
+                conn.requestMethod = "HEAD"; conn.connectTimeout = 8000; conn.readTimeout = 8000
+                conn.instanceFollowRedirects = true
+                val etag = conn.getHeaderField("ETag") ?: conn.getHeaderField("Last-Modified") ?: return@Thread
+                conn.disconnect()
+                val prefs = getSharedPreferences("medatlas", MODE_PRIVATE)
+                val old = prefs.getString("site_version", null)
+                prefs.edit().putString("site_version", etag).apply()
+                if (old != null && old != etag) runOnUiThread { showUpdateBanner() }
+            } catch (_: Exception) {}
+        }.start()
+    }
+
+    private fun showUpdateBanner() {
+        if (banner != null) return
+        val bar = LinearLayout(this); bar.orientation = LinearLayout.HORIZONTAL
+        bar.gravity = Gravity.CENTER_VERTICAL
+        bar.setBackgroundColor(Color.parseColor("#14532D"))
+        bar.setPadding(32, 20, 16, 20)
+        bar.layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP)
+        val text = TextView(this); text.text = "✨ নতুন update এসেছে"
+        text.setTextColor(Color.WHITE); text.textSize = 16f
+        text.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        val reload = Button(this); reload.text = "Reload"
+        reload.setOnClickListener { hideBanner(); web.reload() }
+        val close = Button(this); close.text = "✕"
+        close.setOnClickListener { hideBanner() }
+        bar.addView(text); bar.addView(reload); bar.addView(close)
+        banner = bar; rootLayout.addView(bar)
+    }
+
+    private fun hideBanner() { banner?.let { rootLayout.removeView(it) }; banner = null }
+
+    override fun onResume() { super.onResume(); checkForUpdate() }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
