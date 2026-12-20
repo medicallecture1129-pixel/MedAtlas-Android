@@ -95,6 +95,8 @@ class MainActivity : Activity() {
         s.builtInZoomControls = true
         s.displayZoomControls = false
         s.cacheMode = WebSettings.LOAD_DEFAULT
+        // App-only access marker: website এই চিহ্ন দেখলেই খোলে, browser-এ block
+        s.userAgentString = s.userAgentString + " MedAtlasApp/3.9 5ab4150d1b02a13cede5eda3"
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
 
@@ -240,6 +242,9 @@ class MainActivity : Activity() {
                 StreamCache.preload(id)
             }
         }, "MedAtlasApp")
+        web.addJavascriptInterface(object {
+            @JavascriptInterface fun exitApp() { runOnUiThread { finish() } }
+        }, "AndroidBridge")
         if (savedInstanceState != null) web.restoreState(savedInstanceState) else web.loadUrl(home)
         checkForUpdate()
     }
