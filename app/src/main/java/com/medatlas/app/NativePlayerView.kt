@@ -438,9 +438,9 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
 
         val loadControl = DefaultLoadControl.Builder()
             // সামনে অনেকটা buffer + পেছনে ৬০s রাখা: seek/quality বদলে loading কম
-            .setBufferDurationsMs(30_000, 600_000, 1_200, 2_500)
-            .setTargetBufferBytes(256 * 1024 * 1024)
-            .setBackBuffer(120_000, true)
+            .setBufferDurationsMs(20_000, 900_000, 800, 1_500)
+            .setTargetBufferBytes(384 * 1024 * 1024)
+            .setBackBuffer(180_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         player = ExoPlayer.Builder(context).setLoadControl(loadControl).build().also { p ->
@@ -742,9 +742,11 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
             VideoStore.savePosition(context, videoId, p.currentPosition, p.duration)
         }
         if (p.duration > 0) {
+            // Buffered (সামনে load হওয়া) অংশ গাঢ় bar-এ সবসময় দেখা যাবে
+            seek.secondaryProgress =
+                (p.bufferedPosition.coerceAtLeast(p.currentPosition) * 1000 / p.duration).toInt()
             if (!seeking) {
                 seek.progress = (p.currentPosition * 1000 / p.duration).toInt()
-                seek.secondaryProgress = (p.bufferedPosition * 1000 / p.duration).toInt()
                 updateTimeLabel(p.currentPosition, p.duration)
             }
         }
@@ -1233,6 +1235,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
         val wasPlaying = if (keepPosition) p.playWhenReady else true
         val factory = DefaultHttpDataSource.Factory()
             .setUserAgent(OkDownloader.UA).setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(8_000).setReadTimeoutMs(8_000)
         val vs = ProgressiveMediaSource.Factory(factory)
             .createMediaSource(MediaItem.fromUri(Uri.parse(q.videoUrl)))
         val src = if (q.audioUrl != null) MergingMediaSource(

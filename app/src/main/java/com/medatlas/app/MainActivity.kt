@@ -27,6 +27,7 @@ import java.net.URL
 class MainActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var splash: LinearLayout
+    private lateinit var offline: LinearLayout
     private lateinit var progress: ProgressBar
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private val home = "https://medicalmcqmaster.vercel.app"
@@ -80,7 +81,39 @@ class MainActivity : Activity() {
         sub.gravity = Gravity.CENTER
         sub.setPadding(0, 24, 0, 0)
         splash.addView(title); splash.addView(sub)
+        val splashDl = Button(this); splashDl.text = "⬇  Downloads (offline)"
+        splashDl.setOnClickListener { openDownloads() }
+        val sdlLp = LinearLayout.LayoutParams(-2, -2); sdlLp.topMargin = 48
+        splashDl.layoutParams = sdlLp; splash.addView(splashDl)
         root.addView(splash)
+        // Offline screen: net না থাকলে website আসবে না, কিন্তু downloaded
+        // class এখান থেকে সরাসরি চলবে (gear পর্যন্ত যাওয়ার দরকার নেই)
+        offline = LinearLayout(this); offline.orientation = LinearLayout.VERTICAL
+        offline.gravity = Gravity.CENTER
+        offline.setBackgroundColor(Color.parseColor("#020617"))
+        offline.layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        offline.visibility = View.GONE
+        val offTitle = TextView(this); offTitle.text = "Internet নেই"
+        offTitle.textSize = 26f; offTitle.setTextColor(Color.WHITE); offTitle.gravity = Gravity.CENTER
+        val offSub = TextView(this)
+        offSub.text = "Download করা class গুলো internet ছাড়াই দেখা যাবে।"
+        offSub.textSize = 15f; offSub.setTextColor(Color.parseColor("#94A3B8"))
+        offSub.gravity = Gravity.CENTER; offSub.setPadding(48, 24, 48, 0)
+        val offDl = Button(this); offDl.text = "⬇  Downloads খুলুন"
+        offDl.setOnClickListener { openDownloads() }
+        val odlLp = LinearLayout.LayoutParams(-2, -2); odlLp.topMargin = 56
+        offDl.layoutParams = odlLp
+        val offRetry = Button(this); offRetry.text = "আবার চেষ্টা করুন"
+        offRetry.setOnClickListener {
+            offline.visibility = View.GONE; splash.visibility = View.VISIBLE
+            web.loadUrl(home + "/?v=" + System.currentTimeMillis())
+        }
+        val ortLp = LinearLayout.LayoutParams(-2, -2); ortLp.topMargin = 24
+        offRetry.layoutParams = ortLp
+        offline.addView(offTitle); offline.addView(offSub)
+        offline.addView(offDl); offline.addView(offRetry)
+        root.addView(offline)
         setContentView(root)
 
         val s = web.settings
@@ -96,7 +129,7 @@ class MainActivity : Activity() {
         s.displayZoomControls = false
         s.cacheMode = WebSettings.LOAD_NO_CACHE // always fresh bundle: HTTP cache served old site (OMR/mistake/results stale) despite SW block
         // App-only access marker: website এই চিহ্ন দেখলেই খোলে, browser-এ block
-        s.userAgentString = s.userAgentString + " MedAtlasApp/4.0 5ab4150d1b02a13cede5eda3"
+        s.userAgentString = s.userAgentString + " MedAtlasApp/4.2 5ab4150d1b02a13cede5eda3"
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
 
@@ -148,6 +181,7 @@ class MainActivity : Activity() {
             }
             override fun onPageFinished(view: WebView, url: String) {
                 splash.visibility = View.GONE
+                offline.visibility = View.GONE
                 progress.visibility = View.GONE
                 injectVideoHook(view)
                 // আগে থেকে বসে থাকা service worker + তার precache মুছে একবার fresh reload
@@ -169,7 +203,8 @@ class MainActivity : Activity() {
             override fun onReceivedError(view: WebView, req: WebResourceRequest, err: WebResourceError) {
                 if (req.isForMainFrame) {
                     splash.visibility = View.GONE
-                    Toast.makeText(this@MainActivity, "Internet connection check করুন", Toast.LENGTH_LONG).show()
+                    offline.visibility = View.VISIBLE
+                    offline.bringToFront()
                 }
             }
         }
@@ -247,10 +282,26 @@ class MainActivity : Activity() {
         }, "AndroidBridge")
         // Cold start always cache-busted; never restore stale page state.
         try { web.clearCache(true) } catch (_: Exception) {}
+        if (!hasNetwork()) {
+            splash.visibility = View.GONE
+            offline.visibility = View.VISIBLE
+            offline.bringToFront()
+        }
         web.loadUrl(home + "/?v=" + System.currentTimeMillis())
         checkForUpdate()
     }
 
+
+    private fun openDownloads() {
+        startActivity(Intent(this, DownloadsActivity::class.java))
+    }
+
+    private fun hasNetwork(): Boolean = try {
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val net = cm.activeNetwork
+        val caps = if (net != null) cm.getNetworkCapabilities(net) else null
+        caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    } catch (_: Exception) { true }
 
     private fun extractVideoId(url: String): String? {
         val patterns = listOf(

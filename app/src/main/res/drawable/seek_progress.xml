@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Demo seek-track: 3dp thin, bg rgba(255,255,255,.42), buffered .55, played #22C55E -->
+<!-- Demo seek-track: 3dp thin, bg rgba(255,255,255,.42), buffered .90 (গাঢ়, YouTube-এর মতো স্পষ্ট), played #22C55E -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:id="@android:id/background" android:height="3dp" android:gravity="center_vertical">
-        <shape android:shape="rectangle"><solid android:color="#6BFFFFFF"/></shape>
+        <shape android:shape="rectangle"><solid android:color="#4DFFFFFF"/></shape>
     </item>
     <item android:id="@android:id/secondaryProgress" android:height="3dp" android:gravity="center_vertical">
-        <clip><shape android:shape="rectangle"><solid android:color="#8CFFFFFF"/></shape></clip>
+        <clip><shape android:shape="rectangle"><solid android:color="#E6FFFFFF"/></shape></clip>
     </item>
     <item android:id="@android:id/progress" android:height="3dp" android:gravity="center_vertical">
         <clip><shape android:shape="rectangle"><solid android:color="#22C55E"/></shape></clip>
