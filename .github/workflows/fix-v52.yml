@@ -12,7 +12,7 @@ jobs:
         run: |
           set -euo pipefail
           grep -RIn '@android:anim/' app/src/main/res || true
-          sed -i -E 's|@android:anim/(accelerate|decelerate)_|@android:interpolator/\1_|g' app/src/main/res/anim/*.xml
+          sed -i -E 's#@android:anim/(accelerate|decelerate)_#@android:interpolator/\1_#g' app/src/main/res/anim/*.xml
           python3 - <<'PY'
           import pathlib
           for p in pathlib.Path('app/src').rglob('*.kt'):
