@@ -17,15 +17,4 @@
         <item name="android:windowEnterAnimation">@anim/slide_up</item>
         <item name="android:windowExitAnimation">@anim/slide_down</item>
     </style>
-    <!-- Quetta-style right side panel -->
-    <style name="SidePanelDialog" parent="android:Theme.Material.Dialog.NoActionBar">
-        <item name="android:windowBackground">@android:color/transparent</item>
-        <item name="android:windowIsFloating">false</item>
-        <item name="android:windowAnimationStyle">@style/SidePanelAnim</item>
-        <item name="android:backgroundDimEnabled">false</item>
-    </style>
-    <style name="SidePanelAnim">
-        <item name="android:windowEnterAnimation">@anim/slide_in_right</item>
-        <item name="android:windowExitAnimation">@anim/slide_out_right</item>
-    </style>
 </resources>

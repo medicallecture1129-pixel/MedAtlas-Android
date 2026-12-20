@@ -573,8 +573,24 @@ class MainActivity : Activity() {
         when {
             playerFullscreen -> exitPlayerFullscreen()
             inlinePlayer?.parent != null -> closeInlinePlayer()
-            web.canGoBack() -> web.goBack()
-            else -> super.onBackPressed()
+            else -> {
+                // Ask the page first: it steps back exactly one level inside
+                // the app (class -> chapter -> subject -> home, tab -> home)
+                // and answers 'exit' only on the home page, where Back closes
+                // the app. WebView history alone cannot do this: the SPA
+                // keeps a single sentinel entry, so goBack() ran out after
+                // one step and the next press closed the app mid-navigation.
+                web.evaluateJavascript(
+                    "(function(){try{return window.__medatlasBack?window.__medatlasBack():'none';}catch(e){return 'none';}})()"
+                ) { result ->
+                    when {
+                        result != null && result.contains("handled") -> { /* stepped back one level */ }
+                        result != null && result.contains("exit") -> finish()
+                        web.canGoBack() -> web.goBack()
+                        else -> finish()
+                    }
+                }
+            }
         }
     }
 }
