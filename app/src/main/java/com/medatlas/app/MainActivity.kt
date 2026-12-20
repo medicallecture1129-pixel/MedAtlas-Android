@@ -153,13 +153,14 @@ class MainActivity : Activity() {
         s.mediaPlaybackRequiresUserGesture = false
         s.allowFileAccess = true
         s.allowContentAccess = true
-        s.loadWithOverviewMode = true
+        s.loadWithOverviewMode = false
+        s.textZoom = 100
         s.useWideViewPort = true
         s.builtInZoomControls = true
         s.displayZoomControls = false
         s.cacheMode = WebSettings.LOAD_NO_CACHE // always fresh bundle: HTTP cache served old site (OMR/mistake/results stale) despite SW block
         // App-only access marker: website এই চিহ্ন দেখলেই খোলে, browser-এ block
-        s.userAgentString = s.userAgentString + " MedAtlasApp/4.5 5ab4150d1b02a13cede5eda3"
+        s.userAgentString = s.userAgentString + " MedAtlasApp/4.6 5ab4150d1b02a13cede5eda3"
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
 
