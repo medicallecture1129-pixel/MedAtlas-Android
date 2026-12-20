@@ -81,7 +81,7 @@ object DownloadManager {
     /** Download শুরু; progress listener দিয়ে জানা যায়, শেষে meta লিখে complete। */
     fun start(ctx: Context, videoId: String, title: String, q: Quality,
               onDone: (Boolean, String) -> Unit) {
-        if (activeFor(videoId) != null) { onDone(false, "আগেই download হচ্ছে"); return }
+        if (activeFor(videoId) != null) { onDone(false, "Already downloading"); return }
         val job = Active(videoId, title, q.height)
         synchronized(active) { active[videoId] = job }
         notifyListeners()
@@ -107,12 +107,12 @@ object DownloadManager {
                     put("height", q.height); put("at", System.currentTimeMillis())
                 }.toString())
                 job.percent = 100
-                finish(videoId); onDone(true, "Download হয়ে গেছে — offline দেখা যাবে")
+                finish(videoId); onDone(true, "Downloaded")
             } catch (e: Exception) {
                 dir.deleteRecursively()
                 finish(videoId)
-                onDone(false, if (job.cancelled) "Download বন্ধ করা হয়েছে"
-                    else "Download হলো না: ${e.message ?: "network সমস্যা"}")
+                onDone(false, if (job.cancelled) "Cancelled"
+                    else "Download failed")
             }
         }
     }

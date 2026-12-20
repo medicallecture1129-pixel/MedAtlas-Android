@@ -36,10 +36,8 @@ class DownloadsActivity : Activity() {
         val title = TextView(this); title.text = "Downloads"
         title.textSize = 22f; title.setTextColor(Color.WHITE)
         title.typeface = Typeface.DEFAULT_BOLD
-        val sub = TextView(this); sub.text = "Internet ছাড়াই চলবে"
-        sub.textSize = 13f; sub.setTextColor(Color.parseColor("#94A3B8"))
         val texts = LinearLayout(this); texts.orientation = LinearLayout.VERTICAL
-        texts.addView(title); texts.addView(sub)
+        texts.addView(title)
         head.addView(back); head.addView(texts); root.addView(head)
         val scroll = ScrollView(this)
         scroll.layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
@@ -58,19 +56,19 @@ class DownloadsActivity : Activity() {
         val actives = DownloadManager.activeList()
         if (items.isEmpty() && actives.isEmpty()) {
             val tv = TextView(this)
-            tv.text = "কোনো download নেই।\n\nClass চালিয়ে gear → Download থেকে নামালে\nএখানে offline দেখা যাবে।"
+            tv.text = "No downloads"
             tv.textSize = 16f; tv.setTextColor(Color.parseColor("#CBD5E1"))
             tv.gravity = Gravity.CENTER; tv.setPadding(dp(16), dp(64), dp(16), 0)
             listBox.addView(tv); return
         }
         actives.forEach { job ->
             listBox.addView(row(job.title.ifBlank { job.videoId },
-                "Download হচ্ছে… ${job.percent}%  •  ${job.height}p", null, null))
+                "${job.percent}%  •  ${job.height}p", null, null))
         }
         items.forEach { d ->
             val mb = d.sizeBytes / (1024.0 * 1024.0)
             listBox.addView(row(d.title.ifBlank { d.videoId },
-                "${d.height}p  •  ${"%.0f".format(mb)} MB  •  Offline",
+                "${d.height}p  •  ${"%.0f".format(mb)} MB",
                 {
                     startActivity(Intent(this, PlayerActivity::class.java)
                         .putExtra("videoId", d.videoId)
@@ -79,7 +77,7 @@ class DownloadsActivity : Activity() {
                 },
                 {
                     DownloadManager.delete(this, d.videoId)
-                    Toast.makeText(this, "Download মুছে ফেলা হয়েছে", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Deleted", Toast.LENGTH_SHORT).show()
                     refresh()
                 }))
         }

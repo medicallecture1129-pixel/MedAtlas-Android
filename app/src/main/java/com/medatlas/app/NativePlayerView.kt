@@ -433,7 +433,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
         spinner.layoutParams = FrameLayout.LayoutParams(dp(52), dp(52), Gravity.CENTER)
         addView(spinner)
         status = TextView(context); status.setTextColor(Color.WHITE); status.textSize = 15f
-        status.gravity = Gravity.CENTER; status.text = "ভিডিও লোড হচ্ছে…"
+        status.gravity = Gravity.CENTER; status.text = ""
         status.setPadding(dp(48), dp(96), dp(48), 0)
         status.layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.CENTER)
         addView(status)
@@ -449,7 +449,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
         val loadControl = DefaultLoadControl.Builder()
             // min=max=১৫ মিনিট: play থাকুক বা pause, চলমান জায়গা থেকে
             // সামনের অংশ automatically load হতে থাকবে (pause দিলেও থামবে না)
-            .setBufferDurationsMs(900_000, 900_000, 800, 1_500)
+            .setBufferDurationsMs(900_000, 900_000, 250, 600)
             .setTargetBufferBytes(512 * 1024 * 1024)
             .setBackBuffer(180_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -464,7 +464,20 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
                 override fun onPlaybackStateChanged(state: Int) {
                     spinner.visibility =
                         if (state == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
-                    if (state == Player.STATE_READY) status.visibility = View.GONE
+                    if (state == Player.STATE_READY) {
+                        status.visibility = View.GONE
+                        // Fast-start 480p থেকে Auto-তে 720p-তে ওঠা (একবার)
+                        val cur = currentQuality
+                        if (autoQuality && cur != null && cur.height < 720) {
+                            qualities.firstOrNull { it.height == 720 }?.let { best ->
+                                handler.postDelayed({
+                                    if (autoQuality && currentQuality == cur &&
+                                        player?.playbackState == Player.STATE_READY)
+                                        play(best, keepPosition = true)
+                                }, 6000)
+                            }
+                        }
+                    }
                     updateProgress()
                     if (state == Player.STATE_ENDED) {
                         VideoStore.markCompleted(context, videoId)
@@ -484,7 +497,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
                     } else {
                         spinner.visibility = View.GONE
                         status.visibility = View.VISIBLE
-                        status.text = "ভিডিওটা চালানো গেল না।\nBack চাপলে আগের page-এ ফিরে যাবেন।"
+                        status.text = "Couldn't play"
                     }
                 }
             })
@@ -524,8 +537,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
         if (same) { player?.play(); refreshPlayIcon(); scheduleHide(); return }
         currentQuality = null; qualities = emptyList(); retriedFresh = false; autoQuality = true
         spinner.visibility = View.VISIBLE
-        status.visibility = View.VISIBLE
-        status.text = "ভিডিও লোড হচ্ছে…"
+        status.visibility = View.GONE
         load(keepPosition = false)
     }
 
@@ -834,7 +846,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     val threshold = minOf(dp(140).toFloat(), container.height * 0.28f)
                     if (container.translationY > threshold) dialog.dismiss()
-                    else container.animate().translationY(0f).setDuration(280)
+                    else container.animate().translationY(0f).setDuration(220)
                         .setInterpolator(android.view.animation.DecelerateInterpolator())
                         .start()
                     true
@@ -844,7 +856,6 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
         }
         build(container, dialog)
         val scroll = ScrollView(context)
-        scroll.isFillViewport = true
         scroll.addView(container)
         dialog.setCanceledOnTouchOutside(true)
         dialog.setContentView(scroll)
@@ -853,7 +864,14 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
         // popup লাফিয়ে উঠে আবার নিচে নেমে থামত (bounce)
         dialog.window?.let { win ->
             val screenW = resources.displayMetrics.widthPixels
-            win.setLayout(minOf(screenW, dp(560)), -2)
+            val w = minOf(screenW, dp(560))
+            // Exact height আগে মেপে fixed: show-এর পরে height বদলে
+            // popup লাফাত (bounce) — এখন একটানা smooth slide
+            container.measure(
+                View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            val maxH = (resources.displayMetrics.heightPixels * 0.85f).toInt()
+            win.setLayout(w, minOf(container.measuredHeight, maxH))
             win.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
             win.setBackgroundDrawableResource(android.R.color.transparent)
             win.setWindowAnimations(R.style.BottomSheetAnim)
@@ -1015,7 +1033,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
         sheet { container, dialog ->
             sheetTitle(container, "Download quality", dialog) { dialog.dismiss(); showSettings() }
             if (qualities.isEmpty()) {
-                val tv = TextView(context); tv.text = "ভিডিও লোড হচ্ছে…"
+                val tv = TextView(context); tv.text = "Loading…"
                 tv.setTextColor(Color.parseColor("#AAAAAA")); tv.textSize = 14f
                 tv.setPadding(dp(20), dp(6), dp(20), dp(12))
                 container.addView(tv)
@@ -1023,7 +1041,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
                 val label = if (q.height >= 720) "${q.label}  HD" else q.label
                 sheetChoiceRow(container, label, q == currentQuality) {
                     dialog.dismiss()
-                    toast("Download শুরু হয়েছে")
+                    toast("Download started")
                     DownloadManager.start(context, videoId,
                         titleText.text?.toString() ?: "", q) { ok, msg ->
                         activity.runOnUiThread { toast(msg) }
@@ -1045,7 +1063,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
                 val done = DownloadManager.list(context)
                 if (actives.isEmpty() && done.isEmpty()) {
                     val tv = TextView(context)
-                    tv.text = "কোনো download নেই।\nGear → Download থেকে নামালে offline দেখা যাবে।"
+                    tv.text = "No downloads"
                     tv.setTextColor(Color.parseColor("#AAAAAA")); tv.textSize = 14f
                     tv.setPadding(dp(20), dp(6), dp(20), dp(14))
                     body.addView(tv)
@@ -1061,7 +1079,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
                     bar.max = 100; bar.progress = job.percent
                     bar.progressTintList = ColorStateList.valueOf(green)
                     row.addView(bar)
-                    val cancel = TextView(context); cancel.text = "বন্ধ করো"
+                    val cancel = TextView(context); cancel.text = "Cancel"
                     cancel.setTextColor(green); cancel.textSize = 13f
                     cancel.setPadding(0, dp(6), 0, 0); cancel.isClickable = true
                     cancel.setOnClickListener { DownloadManager.cancel(job.videoId) }
@@ -1095,7 +1113,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
                     del.layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
                     del.setOnClickListener {
                         DownloadManager.delete(context, d.videoId)
-                        toast("Download মুছে ফেলা হয়েছে")
+                        toast("Deleted")
                     }
                     row.addView(del)
                     row.setOnClickListener {
@@ -1124,7 +1142,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
         sheet { container, dialog ->
             sheetTitle(container, "Quality", dialog) { dialog.dismiss(); showSettings() }
             if (qualities.isEmpty()) {
-                val tv = TextView(context); tv.text = "ভিডিও লোড হচ্ছে…"
+                val tv = TextView(context); tv.text = "Loading…"
                 tv.setTextColor(Color.parseColor("#AAAAAA")); tv.textSize = 14f
                 tv.setPadding(dp(20), dp(6), dp(20), dp(12))
                 container.addView(tv)
@@ -1255,9 +1273,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
                     if (videoId != forId) return@runOnUiThread
                     spinner.visibility = View.GONE
                     status.visibility = View.VISIBLE
-                    status.text = "নিজের player-এ ভিডিওটা চালানো গেল না।\n" +
-                        "${e.message ?: e.javaClass.simpleName}\n\n" +
-                        "Back চাপলে player বন্ধ হবে।"
+status.text = "Couldn't play"
                 }
             }
         }.start()
@@ -1269,9 +1285,12 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
             titleText.text = result.title
         }
         status.visibility = View.GONE
+        // Fast start: আগে 480p (তাড়াতাড়ি play), READY হলে নিজে 720p-তে ওঠে
         val start = currentQuality?.let { cur ->
             qualities.firstOrNull { it.height == cur.height }
-        } ?: qualities.firstOrNull { it.height == 720 }
+        } ?: qualities.firstOrNull { it.height == 480 }
+            ?: qualities.filter { it.height in 360..720 }.minByOrNull { it.height }
+            ?: qualities.firstOrNull { it.height == 720 }
             ?: qualities.filter { it.height <= 720 }.maxByOrNull { it.height }
             ?: qualities.last()
         play(start, keepPosition)

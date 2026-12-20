@@ -43,12 +43,59 @@ class MainActivity : Activity() {
     private var wasPlayingOffscreen = false
     private var lastRect = intArrayOf(0, 0, 0, 0) // left, top, width, height (px)
     private var mainFrameFailed = false
+    private var offlineDownloadsOpened = false
     private lateinit var splashProgress: ProgressBar
     // Seamless opening: splash সরে শুধু website appReady() জানালে
     // (page + login যাচাই শেষ) — মাঝখানে দ্বিতীয় loading নয়।
     private var splashDone = false
     private val splashHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val splashFallback = Runnable { hideSplash() }
+    // Smooth slider: WebView progress লাফিয়ে লাফিয়ে আসে, তাই displayed
+    // মান প্রতি frame-এ target-এর দিকে ease করে — একটানা মসৃণ বাড়ে,
+    // কখনো পেছনে যায় না, load আটকে থাকলেও ধীরে এগোয় (creep)।
+    private var splashShown = 0f
+    private var splashTarget = 0f
+    private var splashFinishing = false
+    private var splashOnComplete: (() -> Unit)? = null
+    private var offlineOpening = false
+    private val splashTicker = object : Runnable {
+        override fun run() {
+            if (splashDone && !splashFinishing) return
+            if (!splashFinishing && splashTarget < 88f)
+                splashTarget += (88f - splashTarget) * 0.0015f + 0.01f
+            val diff = splashTarget - splashShown
+            if (diff > 0f) {
+                val step = diff * if (splashFinishing) 0.14f else 0.07f
+                splashShown += maxOf(step, minOf(diff, 0.04f))
+            }
+            if (::splashProgress.isInitialized)
+                splashProgress.progress = (splashShown * 10).toInt().coerceIn(0, 1000)
+            if (splashFinishing && splashShown >= 99.5f) {
+                splashShown = 100f
+                if (::splashProgress.isInitialized) splashProgress.progress = 1000
+                splashFinishing = false
+                val cb = splashOnComplete; splashOnComplete = null
+                cb?.invoke()
+                return
+            }
+            splashHandler.postDelayed(this, 16)
+        }
+    }
+    private fun startSplashTicker() {
+        splashHandler.removeCallbacks(splashTicker)
+        splashHandler.post(splashTicker)
+    }
+    private fun setSplashTarget(v: Float) {
+        if (!splashFinishing) splashTarget = maxOf(splashTarget, minOf(v, 90f))
+    }
+    /** Slider মসৃণভাবে 100%-এ নিয়ে তারপর action — হঠাৎ লাফ নয়। */
+    private fun finishSplash(action: () -> Unit) {
+        if (splashFinishing) { splashOnComplete = action; return }
+        splashFinishing = true
+        splashTarget = 100f
+        splashOnComplete = action
+        startSplashTicker()
+    }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -94,7 +141,7 @@ class MainActivity : Activity() {
         splash.addView(title)
         splashProgress = ProgressBar(this, null,
             android.R.attr.progressBarStyleHorizontal)
-        splashProgress.max = 100
+        splashProgress.max = 1000
         splashProgress.progress = 0
         splashProgress.progressTintList =
             android.content.res.ColorStateList.valueOf(Color.parseColor("#22C55E"))
@@ -118,15 +165,15 @@ class MainActivity : Activity() {
         offLogo.layoutParams = LinearLayout.LayoutParams(dp(96), dp(96))
         offLogo.scaleType = ImageView.ScaleType.FIT_CENTER
         offline.addView(offLogo)
-        val offTitle = TextView(this); offTitle.text = "আপনার এখন internet নেই"
+        val offTitle = TextView(this); offTitle.text = "No internet"
         offTitle.textSize = 26f; offTitle.setTextColor(Color.WHITE)
         offTitle.typeface = Typeface.DEFAULT_BOLD; offTitle.gravity = Gravity.CENTER
         offTitle.setPadding(0, dp(20), 0, 0)
         val offSub = TextView(this)
-        offSub.text = "Download করা video গুলো দেখতে চাইলে এখানে চাপ দিন — Downloads page খুলে যাবে।"
+        offSub.text = ""
         offSub.textSize = 15f; offSub.setTextColor(Color.parseColor("#94A3B8"))
         offSub.gravity = Gravity.CENTER; offSub.setPadding(0, dp(10), 0, 0)
-        val offDl = Button(this); offDl.text = "⬇  Downloads দেখুন"
+        val offDl = Button(this); offDl.text = "Downloads"
         offDl.textSize = 17f; offDl.typeface = Typeface.DEFAULT_BOLD
         offDl.setTextColor(Color.parseColor("#06130C")); offDl.isAllCaps = false
         val offDlBg = GradientDrawable(); offDlBg.cornerRadius = dp(999).toFloat()
@@ -135,7 +182,7 @@ class MainActivity : Activity() {
         offDl.setOnClickListener { openDownloads() }
         val odlLp = LinearLayout.LayoutParams(-2, -2); odlLp.topMargin = dp(28)
         offDl.layoutParams = odlLp
-        val offRetry = Button(this); offRetry.text = "আবার চেষ্টা করুন"
+        val offRetry = Button(this); offRetry.text = "Retry"
         offRetry.isAllCaps = false; offRetry.setTextColor(Color.WHITE)
         val offRetryBg = GradientDrawable(); offRetryBg.cornerRadius = dp(999).toFloat()
         offRetryBg.setColor(Color.parseColor("#0F172A"))
@@ -165,7 +212,7 @@ class MainActivity : Activity() {
         s.displayZoomControls = false
         s.cacheMode = WebSettings.LOAD_NO_CACHE // always fresh bundle: HTTP cache served old site (OMR/mistake/results stale) despite SW block
         // App-only access marker: website এই চিহ্ন দেখলেই খোলে, browser-এ block
-        s.userAgentString = s.userAgentString + " MedAtlasApp/4.7 5ab4150d1b02a13cede5eda3"
+        s.userAgentString = s.userAgentString + " MedAtlasApp/5.0 5ab4150d1b02a13cede5eda3"
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
 
@@ -226,8 +273,7 @@ class MainActivity : Activity() {
                 // login যাচাই শেষ করে appReady() জানালে তবেই সরবে।
                 // Signal না এলে (পুরনো bundle/JS error) 6s পর fallback।
                 if (!splashDone) {
-                    if (::splashProgress.isInitialized)
-                        splashProgress.progress = maxOf(splashProgress.progress, 90)
+                    setSplashTarget(90f)
                     splashHandler.removeCallbacks(splashFallback)
                     splashHandler.postDelayed(splashFallback, 6000)
                 }
@@ -270,8 +316,7 @@ class MainActivity : Activity() {
         web.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, p: Int) {
                 // Splash slider: load যত এগোয় তত ভরে, 100% = load শেষ
-                if (!splashDone && ::splashProgress.isInitialized)
-                    splashProgress.progress = minOf(p * 90 / 100, 90)
+                if (!splashDone) setSplashTarget(p * 0.9f)
             }
             override fun onShowFileChooser(
                 view: WebView, cb: ValueCallback<Array<Uri>>,
@@ -308,7 +353,7 @@ class MainActivity : Activity() {
                 req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
                 (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
-                Toast.makeText(this, "Download শুরু হয়েছে", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Download started", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
                 try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
             }
@@ -348,6 +393,7 @@ class MainActivity : Activity() {
         }, "AndroidBridge")
         // Cold start always cache-busted; never restore stale page state.
         try { web.clearCache(true) } catch (_: Exception) {}
+        startSplashTicker()
         if (!hasNetwork()) {
             // Net নেই: website load-এর চেষ্টাই নয় (error page-এ URL দেখাত)।
             // Message screen আসবে; ওখানে চাপ দিলে Downloads page খুলবে।
@@ -370,33 +416,59 @@ class MainActivity : Activity() {
         if (splashDone) return
         splashDone = true
         splashHandler.removeCallbacks(splashFallback)
-        if (::splashProgress.isInitialized) splashProgress.progress = 100
-        splash.animate().alpha(0f).setDuration(280).withEndAction {
-            splash.visibility = View.GONE
-            splash.alpha = 1f
-        }.start()
+        finishSplash {
+            splash.animate().alpha(0f).setDuration(280).withEndAction {
+                splash.visibility = View.GONE
+                splash.alpha = 1f
+            }.start()
+        }
     }
 
-    /** Custom offline screen — কোনো URL/link দেখা যায় না। */
+    /** Offline: load শেষে সরাসরি Downloads page (Abd 2026-12-21,
+     *  আগের message screen বাদ)। Downloads থেকে back এলে তখনই শুধু
+     *  minimal Retry/Downloads screen, যাতে back চাপলে loop না হয়। */
     private fun showOffline() {
-        splashDone = true
         splashHandler.removeCallbacks(splashFallback)
-        splash.visibility = View.GONE
         progress.visibility = View.GONE
         web.visibility = View.INVISIBLE
-        offline.visibility = View.VISIBLE
-        offline.bringToFront()
+        if (!offlineDownloadsOpened) {
+            if (offlineOpening) return
+            offlineOpening = true
+            offlineDownloadsOpened = true
+            offline.visibility = View.GONE
+            // Offline-এও আগে নীল splash: slider মসৃণভাবে full হয়ে
+            // সরাসরি Downloads page খুলবে, মাঝখানে message নয়।
+            splash.alpha = 1f
+            splash.visibility = View.VISIBLE
+            splash.bringToFront()
+            finishSplash {
+                splashDone = true
+                splash.visibility = View.GONE
+                offlineOpening = false
+                openDownloads()
+            }
+        } else {
+            splashDone = true
+            splash.visibility = View.GONE
+            offline.visibility = View.VISIBLE
+            offline.bringToFront()
+        }
     }
 
     private fun retryLoad() {
         if (!hasNetwork()) {
-            Toast.makeText(this, "এখনো internet নেই", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "No internet", Toast.LENGTH_SHORT).show()
             showOffline(); return
         }
         mainFrameFailed = false
+        offlineDownloadsOpened = false
         splashDone = false
+        offlineOpening = false
+        splashShown = 0f; splashTarget = 0f
+        splashFinishing = false; splashOnComplete = null
         offline.visibility = View.GONE
         if (::splashProgress.isInitialized) splashProgress.progress = 0
+        startSplashTicker()
         splash.alpha = 1f
         splash.visibility = View.VISIBLE
         splash.bringToFront()
@@ -673,19 +745,30 @@ class MainActivity : Activity() {
         if (banner != null) return
         val bar = LinearLayout(this); bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
-        bar.setBackgroundColor(Color.parseColor("#14532D"))
-        bar.setPadding(32, 20, 16, 20)
+        val barBg = GradientDrawable(); barBg.cornerRadius = dp(999).toFloat()
+        barBg.setColor(Color.parseColor("#0F172A"))
+        barBg.setStroke(dp(1), Color.parseColor("#1E293B")); bar.background = barBg
+        bar.setPadding(dp(20), dp(10), dp(8), dp(10))
         bar.layoutParams = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP)
-        val text = TextView(this); text.text = "✨ নতুন update এসেছে"
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
+            leftMargin = dp(16); rightMargin = dp(16); topMargin = dp(12) }
+        val text = TextView(this); text.text = "Update available"
         text.setTextColor(Color.WHITE); text.textSize = 16f
         text.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        val reload = Button(this); reload.text = "Reload"
+        val reload = Button(this); reload.text = "Reload"; reload.isAllCaps = false
+        reload.setTextColor(Color.parseColor("#06130C")); reload.typeface = Typeface.DEFAULT_BOLD
+        val reloadBg = GradientDrawable(); reloadBg.cornerRadius = dp(999).toFloat()
+        reloadBg.setColor(Color.parseColor("#22C55E")); reload.background = reloadBg
+        reload.setPadding(dp(20), dp(8), dp(20), dp(8))
         reload.setOnClickListener { hideBanner(); splashDone = false
+            splashShown = 0f; splashTarget = 0f
+            splashFinishing = false; splashOnComplete = null
             if (::splashProgress.isInitialized) splashProgress.progress = 0
+            startSplashTicker()
             splash.alpha = 1f; splash.visibility = View.VISIBLE; splash.bringToFront()
             web.clearCache(true); web.loadUrl(home + "/?v=" + System.currentTimeMillis()) }
-        val close = Button(this); close.text = "✕"
+        val close = Button(this); close.text = "✕"; close.setTextColor(Color.WHITE)
+        close.background = null
         close.setOnClickListener { hideBanner() }
         bar.addView(text); bar.addView(reload); bar.addView(close)
         banner = bar; rootLayout.addView(bar)
@@ -693,7 +776,10 @@ class MainActivity : Activity() {
 
     private fun hideBanner() { banner?.let { rootLayout.removeView(it) }; banner = null }
 
-    override fun onResume() { super.onResume(); checkForUpdate() }
+    override fun onResume() {
+        super.onResume(); checkForUpdate()
+        if (mainFrameFailed && offlineDownloadsOpened && hasNetwork()) retryLoad()
+    }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()

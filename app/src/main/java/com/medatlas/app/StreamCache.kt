@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
 
 class OkDownloader : Downloader() {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+        .connectTimeout(12, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
 
     override fun execute(request: Request): Response {
         val b = okhttp3.Request.Builder().url(request.url())
@@ -53,7 +53,7 @@ data class CachedStreams(val title: String, val qualities: List<Quality>, val fe
 object StreamCache {
     private val cache = mutableMapOf<String, CachedStreams>()
     private val inFlight = mutableSetOf<String>()
-    private val executor = Executors.newSingleThreadExecutor()
+    private val executor = Executors.newFixedThreadPool(3)
     @Volatile private var initialized = false
     private const val TTL_MS = 4L * 60 * 60 * 1000
 
@@ -97,7 +97,7 @@ object StreamCache {
         val qualities = list.groupBy { it.height }
             .map { (_, v) -> v.maxByOrNull { if (it.audioUrl != null) 1 else 0 }!! }
             .sortedByDescending { it.height }
-        if (qualities.isEmpty()) throw Exception("কোনো stream পাওয়া যায়নি")
+        if (qualities.isEmpty()) throw Exception("No stream")
         val result = CachedStreams(info.name ?: "", qualities, System.currentTimeMillis())
         synchronized(cache) {
             cache[videoId] = result
