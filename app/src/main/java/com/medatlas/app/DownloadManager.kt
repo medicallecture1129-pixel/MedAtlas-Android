@@ -38,7 +38,13 @@ object DownloadManager {
         android.os.Handler(android.os.Looper.getMainLooper()).post { copy.forEach { it() } }
     }
 
-    private fun root(ctx: Context) = File(ctx.filesDir, "downloads").apply { mkdirs() }
+    private fun root(ctx: Context) = File(ctx.filesDir, "downloads").apply {
+        mkdirs()
+        // .nomedia + private filesDir: file manager/gallery/media scan-এ
+        // downloaded video কোনোভাবেই দেখা যাবে না, শুধু app-এর ভেতরে চলবে
+        try { File(this, ".nomedia").apply { if (!exists()) createNewFile() } }
+        catch (_: Exception) {}
+    }
 
     fun list(ctx: Context): List<DownloadedVideo> {
         val dirs = root(ctx).listFiles()?.filter { it.isDirectory } ?: return emptyList()

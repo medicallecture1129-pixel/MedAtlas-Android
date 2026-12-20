@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.DownloadManager
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
@@ -40,6 +42,9 @@ class MainActivity : Activity() {
     private var playerOffscreen = false
     private var wasPlayingOffscreen = false
     private var lastRect = intArrayOf(0, 0, 0, 0) // left, top, width, height (px)
+    private var mainFrameFailed = false
+    private lateinit var downloadsBtn: Button
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -94,26 +99,57 @@ class MainActivity : Activity() {
         offline.layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         offline.visibility = View.GONE
+        offline.setPadding(dp(32), dp(32), dp(32), dp(32))
+        val offLogo = ImageView(this)
+        offLogo.setImageResource(R.drawable.splash_logo)
+        offLogo.layoutParams = LinearLayout.LayoutParams(dp(96), dp(96))
+        offLogo.scaleType = ImageView.ScaleType.FIT_CENTER
+        offline.addView(offLogo)
         val offTitle = TextView(this); offTitle.text = "Internet নেই"
-        offTitle.textSize = 26f; offTitle.setTextColor(Color.WHITE); offTitle.gravity = Gravity.CENTER
+        offTitle.textSize = 26f; offTitle.setTextColor(Color.WHITE)
+        offTitle.typeface = Typeface.DEFAULT_BOLD; offTitle.gravity = Gravity.CENTER
+        offTitle.setPadding(0, dp(20), 0, 0)
         val offSub = TextView(this)
-        offSub.text = "Download করা class গুলো internet ছাড়াই দেখা যাবে।"
+        offSub.text = "Download করা class গুলো internet ছাড়াই এখান থেকে দেখা যাবে।"
         offSub.textSize = 15f; offSub.setTextColor(Color.parseColor("#94A3B8"))
-        offSub.gravity = Gravity.CENTER; offSub.setPadding(48, 24, 48, 0)
-        val offDl = Button(this); offDl.text = "⬇  Downloads খুলুন"
+        offSub.gravity = Gravity.CENTER; offSub.setPadding(0, dp(10), 0, 0)
+        val offDl = Button(this); offDl.text = "⬇  Downloads"
+        offDl.textSize = 17f; offDl.typeface = Typeface.DEFAULT_BOLD
+        offDl.setTextColor(Color.parseColor("#06130C")); offDl.isAllCaps = false
+        val offDlBg = GradientDrawable(); offDlBg.cornerRadius = dp(999).toFloat()
+        offDlBg.setColor(Color.parseColor("#22C55E")); offDl.background = offDlBg
+        offDl.setPadding(dp(36), dp(14), dp(36), dp(14))
         offDl.setOnClickListener { openDownloads() }
-        val odlLp = LinearLayout.LayoutParams(-2, -2); odlLp.topMargin = 56
+        val odlLp = LinearLayout.LayoutParams(-2, -2); odlLp.topMargin = dp(28)
         offDl.layoutParams = odlLp
         val offRetry = Button(this); offRetry.text = "আবার চেষ্টা করুন"
-        offRetry.setOnClickListener {
-            offline.visibility = View.GONE; splash.visibility = View.VISIBLE
-            web.loadUrl(home + "/?v=" + System.currentTimeMillis())
-        }
-        val ortLp = LinearLayout.LayoutParams(-2, -2); ortLp.topMargin = 24
+        offRetry.isAllCaps = false; offRetry.setTextColor(Color.WHITE)
+        val offRetryBg = GradientDrawable(); offRetryBg.cornerRadius = dp(999).toFloat()
+        offRetryBg.setColor(Color.parseColor("#0F172A"))
+        offRetryBg.setStroke(dp(1), Color.parseColor("#334155"))
+        offRetry.background = offRetryBg
+        offRetry.setPadding(dp(28), dp(12), dp(28), dp(12))
+        offRetry.setOnClickListener { retryLoad() }
+        val ortLp = LinearLayout.LayoutParams(-2, -2); ortLp.topMargin = dp(14)
         offRetry.layoutParams = ortLp
         offline.addView(offTitle); offline.addView(offSub)
         offline.addView(offDl); offline.addView(offRetry)
         root.addView(offline)
+        // App-এর ভেতরে Downloads segment: সবসময় এই বাটন থেকে downloaded
+        // class দেখা যাবে (gear পর্যন্ত যাওয়ার দরকার নেই)
+        downloadsBtn = Button(this); downloadsBtn.text = "⬇ Downloads"
+        downloadsBtn.textSize = 14f; downloadsBtn.typeface = Typeface.DEFAULT_BOLD
+        downloadsBtn.isAllCaps = false
+        downloadsBtn.setTextColor(Color.parseColor("#06130C"))
+        val dlBg = GradientDrawable(); dlBg.cornerRadius = dp(999).toFloat()
+        dlBg.setColor(Color.parseColor("#22C55E")); downloadsBtn.background = dlBg
+        downloadsBtn.elevation = dp(6).toFloat()
+        downloadsBtn.setPadding(dp(18), dp(10), dp(18), dp(10))
+        downloadsBtn.layoutParams = FrameLayout.LayoutParams(-2, -2,
+            Gravity.BOTTOM or Gravity.END).apply {
+            marginEnd = dp(16); bottomMargin = dp(86) }
+        downloadsBtn.setOnClickListener { openDownloads() }
+        root.addView(downloadsBtn)
         setContentView(root)
 
         val s = web.settings
@@ -129,7 +165,7 @@ class MainActivity : Activity() {
         s.displayZoomControls = false
         s.cacheMode = WebSettings.LOAD_NO_CACHE // always fresh bundle: HTTP cache served old site (OMR/mistake/results stale) despite SW block
         // App-only access marker: website এই চিহ্ন দেখলেই খোলে, browser-এ block
-        s.userAgentString = s.userAgentString + " MedAtlasApp/4.2 5ab4150d1b02a13cede5eda3"
+        s.userAgentString = s.userAgentString + " MedAtlasApp/4.4 5ab4150d1b02a13cede5eda3"
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
 
@@ -177,11 +213,19 @@ class MainActivity : Activity() {
                 } catch (e: Exception) { false }
             }
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                if (!url.startsWith("about:")) mainFrameFailed = false
                 injectVideoHook(view)
             }
             override fun onPageFinished(view: WebView, url: String) {
+                // Error page load শেষ হলেও custom offline screen-ই থাকবে —
+                // WebView-এর নিজের error page (URL সহ) কখনো দেখা যাবে না
+                if (mainFrameFailed || url.startsWith("about:")) {
+                    showOffline(); return
+                }
                 splash.visibility = View.GONE
                 offline.visibility = View.GONE
+                web.visibility = View.VISIBLE
+                downloadsBtn.visibility = View.VISIBLE
                 progress.visibility = View.GONE
                 injectVideoHook(view)
                 // আগে থেকে বসে থাকা service worker + তার precache মুছে একবার fresh reload
@@ -202,9 +246,17 @@ class MainActivity : Activity() {
             }
             override fun onReceivedError(view: WebView, req: WebResourceRequest, err: WebResourceError) {
                 if (req.isForMainFrame) {
-                    splash.visibility = View.GONE
-                    offline.visibility = View.VISIBLE
-                    offline.bringToFront()
+                    mainFrameFailed = true
+                    try { view.stopLoading() } catch (_: Exception) {}
+                    showOffline()
+                }
+            }
+            override fun onReceivedHttpError(view: WebView, req: WebResourceRequest,
+                                             resp: WebResourceResponse) {
+                if (req.isForMainFrame && resp.statusCode >= 500) {
+                    mainFrameFailed = true
+                    try { view.stopLoading() } catch (_: Exception) {}
+                    showOffline()
                 }
             }
         }
@@ -276,6 +328,9 @@ class MainActivity : Activity() {
             @JavascriptInterface fun preloadVideo(id: String) {
                 StreamCache.preload(id)
             }
+            @JavascriptInterface fun openDownloads() {
+                runOnUiThread { this@MainActivity.openDownloads() }
+            }
         }, "MedAtlasApp")
         web.addJavascriptInterface(object {
             @JavascriptInterface fun exitApp() { runOnUiThread { finish() } }
@@ -283,17 +338,58 @@ class MainActivity : Activity() {
         // Cold start always cache-busted; never restore stale page state.
         try { web.clearCache(true) } catch (_: Exception) {}
         if (!hasNetwork()) {
-            splash.visibility = View.GONE
-            offline.visibility = View.VISIBLE
-            offline.bringToFront()
+            // Net নেই: website load-এর চেষ্টাই নয় (error page-এ URL দেখাত),
+            // সরাসরি Downloads page — পেছনে custom offline screen থাকবে
+            mainFrameFailed = true
+            showOffline()
+            openDownloads()
+        } else {
+            web.loadUrl(home + "/?v=" + System.currentTimeMillis())
         }
-        web.loadUrl(home + "/?v=" + System.currentTimeMillis())
+        registerNetworkCallback()
         checkForUpdate()
     }
 
 
     private fun openDownloads() {
         startActivity(Intent(this, DownloadsActivity::class.java))
+    }
+
+    /** Custom offline screen — কোনো URL/link দেখা যায় না। */
+    private fun showOffline() {
+        splash.visibility = View.GONE
+        progress.visibility = View.GONE
+        web.visibility = View.INVISIBLE
+        downloadsBtn.visibility = View.GONE
+        offline.visibility = View.VISIBLE
+        offline.bringToFront()
+    }
+
+    private fun retryLoad() {
+        if (!hasNetwork()) {
+            Toast.makeText(this, "এখনো internet নেই", Toast.LENGTH_SHORT).show()
+            showOffline(); return
+        }
+        mainFrameFailed = false
+        offline.visibility = View.GONE
+        splash.visibility = View.VISIBLE
+        web.visibility = View.VISIBLE
+        web.loadUrl(home + "/?v=" + System.currentTimeMillis())
+    }
+
+    /** Net ফিরে এলেই offline screen থেকে নিজে নিজে load হয়ে যাবে। */
+    private fun registerNetworkCallback() {
+        try {
+            val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            cm.registerDefaultNetworkCallback(object :
+                android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    runOnUiThread {
+                        if (offline.visibility == View.VISIBLE) retryLoad()
+                    }
+                }
+            })
+        } catch (_: Exception) {}
     }
 
     private fun hasNetwork(): Boolean = try {
@@ -375,6 +471,7 @@ class MainActivity : Activity() {
             pv.visibility = View.VISIBLE
             pv.bringToFront()
             web.visibility = View.INVISIBLE
+            downloadsBtn.visibility = View.GONE
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
             pv.setFullscreen(true)
         } else {
@@ -389,6 +486,7 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
         web.visibility = View.VISIBLE
+        if (offline.visibility != View.VISIBLE) downloadsBtn.visibility = View.VISIBLE
         pv.setFullscreen(false)
         applyInlineRect()
         // Page-এর rect আবার জানতে বলা (orientation বদলে থাকতে পারে)
@@ -583,6 +681,7 @@ class MainActivity : Activity() {
         val pv = inlinePlayer ?: return
         if (isInPictureInPictureMode) {
             web.visibility = View.INVISIBLE
+            downloadsBtn.visibility = View.GONE
             splash.visibility = View.GONE
             pv.layoutParams = FrameLayout.LayoutParams(-1, -1)
             pv.visibility = View.VISIBLE

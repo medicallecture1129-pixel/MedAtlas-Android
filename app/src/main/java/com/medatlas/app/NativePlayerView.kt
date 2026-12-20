@@ -85,6 +85,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
     private var retriedFresh = false
     private var playlist: List<Pair<String,String>> = emptyList()
     private var saveCounter = 0
+    private var displayedBufferedMs = 0L
     private lateinit var gesturePill: LinearLayout
     private lateinit var gestureIcon: ImageView
     private lateinit var gestureFill: View
@@ -103,7 +104,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
     private val handler = Handler(Looper.getMainLooper())
     private val hideRunnable = Runnable { if (player?.isPlaying == true) setControls(false) }
     private val tick = object : Runnable {
-        override fun run() { updateProgress(); handler.postDelayed(this, 250) }
+        override fun run() { updateProgress(); handler.postDelayed(this, 100) }
     }
 
     init {
@@ -121,10 +122,16 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
         // ---- Video area (portrait-এ উপরে 16:9, landscape-এ পুরো screen) ----
         videoBox = FrameLayout(context)
         videoBox.setBackgroundColor(Color.BLACK)
+        // চারপাশের rounded corner: video surface-সহ সব clip হবে
+        videoBox.clipToOutline = true
+        videoBox.outlineProvider = outlineProvider
         videoBox.layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.TOP)
         addView(videoBox)
 
-        val pv = PlayerView(context)
+        // TextureView (layout-এ surface_type): SurfaceView rounded clip মানে না,
+        // TextureView মানে — তাই corner-এ video বাইরে বেরিয়ে থাকে না
+        val pv = android.view.LayoutInflater.from(context)
+            .inflate(R.layout.player_view, this, false) as PlayerView
         pv.layoutParams = FrameLayout.LayoutParams(-1, -1)
         pv.useController = false
         pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -264,6 +271,8 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
         // Root-এর child: inline-এ thumbnail-এর সমান, fullscreen portrait-এ
         // পুরো screen (title একদম উপরে, slider একদম নিচে, video মাঝখানে)।
         controls = FrameLayout(context)
+        controls.clipToOutline = true
+        controls.outlineProvider = outlineProvider
         controls.layoutParams = FrameLayout.LayoutParams(-1, -1, Gravity.TOP)
         addView(controls)
 
@@ -322,8 +331,8 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
         playCircle.layoutParams = FrameLayout.LayoutParams(dp(68), dp(68), Gravity.CENTER)
         playBtn = ImageView(context)
         playBtn.setImageResource(R.drawable.ic_play)
+        playBtn.scaleType = ImageView.ScaleType.FIT_CENTER
         playBtn.layoutParams = FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER)
-            .apply { marginStart = dp(4) }
         playCircle.addView(playBtn)
         playCircle.setOnClickListener {
             val p = player ?: return@setOnClickListener
@@ -437,9 +446,10 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
         }
 
         val loadControl = DefaultLoadControl.Builder()
-            // সামনে অনেকটা buffer + পেছনে ৬০s রাখা: seek/quality বদলে loading কম
-            .setBufferDurationsMs(20_000, 900_000, 800, 1_500)
-            .setTargetBufferBytes(384 * 1024 * 1024)
+            // min=max=১৫ মিনিট: play থাকুক বা pause, চলমান জায়গা থেকে
+            // সামনের অংশ automatically load হতে থাকবে (pause দিলেও থামবে না)
+            .setBufferDurationsMs(900_000, 900_000, 800, 1_500)
+            .setTargetBufferBytes(512 * 1024 * 1024)
             .setBackBuffer(180_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -454,11 +464,15 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
                     spinner.visibility =
                         if (state == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
                     if (state == Player.STATE_READY) status.visibility = View.GONE
+                    updateProgress()
                     if (state == Player.STATE_ENDED) {
                         VideoStore.markCompleted(context, videoId)
                         playNext()
                     }
                 }
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo, reason: Int) { updateProgress() }
                 override fun onPlayerError(error: PlaybackException) {
                     // Cached URL expire হলে একবার fresh URL এনে আবার চালাও
                     if (!retriedFresh) {
@@ -501,6 +515,8 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
     fun setFullscreen(fs: Boolean) {
         isFullscreen = fs
         invalidateOutline()
+        if (::videoBox.isInitialized) videoBox.invalidateOutline()
+        if (::controls.isInitialized) controls.invalidateOutline()
         if (width > 0 && height > 0) applyLayout(width, height)
         fsBtn.setImageResource(
             if (fs) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen)
@@ -552,6 +568,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
             clp.height = h; clp.gravity = Gravity.TOP; clp.topMargin = 0
             controls.layoutParams = clp
             fsBtn.setImageResource(R.drawable.ic_fullscreen)
+            applyControlGaps()
             return
         }
         fsBtn.setImageResource(R.drawable.ic_fullscreen_exit)
@@ -595,7 +612,9 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
      */
     private fun applyControlGaps() {
         val portraitFs = isFullscreen && !isLandscape
-        val topOffset = if (portraitFs) dp(10) else 0
+        // উপরে title/gear আর নিচে slider — দুই ধার থেকে সমান gap
+        val edgeGap = if (portraitFs) dp(16) else dp(12)
+        val topOffset = edgeGap - dp(12)
         // Landscape fullscreen pillarbox: controls video-র ধার ঘেঁষে (demo --side)
         val side = if (isFullscreen && isLandscape && height > 0)
             maxOf(0, (width - height * 16 / 9) / 2) else 0
@@ -611,13 +630,12 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
         }
         gearBtn.layoutParams = gearBtn.layoutParams
         (bottomBar.layoutParams as FrameLayout.LayoutParams).bottomMargin =
-            if (portraitFs) dp(30) else dp(14)
+            edgeGap + dp(14)
         bottomBar.layoutParams = bottomBar.layoutParams
-        (seek.layoutParams as FrameLayout.LayoutParams).bottomMargin =
-            if (portraitFs) dp(16) else 0
+        (seek.layoutParams as FrameLayout.LayoutParams).bottomMargin = edgeGap
         seek.layoutParams = seek.layoutParams
         (scrubBubble.layoutParams as FrameLayout.LayoutParams).bottomMargin =
-            if (portraitFs) dp(50) else dp(34)
+            edgeGap + dp(34)
         scrubBubble.layoutParams = scrubBubble.layoutParams
         val h = height.coerceAtLeast(1)
         val topH = when {
@@ -696,10 +714,8 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
 
     private fun refreshPlayIcon() {
         val playing = player?.isPlaying == true
+        // Play/pause একই fixed box-এ — margin বদলায় না, icon পাশে সরে না
         playBtn.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
-        (playBtn.layoutParams as FrameLayout.LayoutParams).marginStart =
-            if (playing) 0 else dp(4)
-        playBtn.layoutParams = playBtn.layoutParams
     }
 
     private fun showSeekFeedback(forward: Boolean) {
@@ -742,9 +758,21 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
             VideoStore.savePosition(context, videoId, p.currentPosition, p.duration)
         }
         if (p.duration > 0) {
-            // Buffered (সামনে load হওয়া) অংশ গাঢ় bar-এ সবসময় দেখা যাবে
+            // Buffered (সামনে load হওয়া) অংশ গাঢ় bar-এ শুরু থেকেই
+            // ধীরে ধীরে বাড়তে দেখা যাবে — হঠাৎ লাফ দিয়ে আসবে না।
+            // আসল bufferedPosition মাঝে মাঝে বড় chunk-এ বাড়ে, তাই
+            // display মানটা প্রতি tick-এ (100ms) ওর দিকে এগিয়ে যায়।
+            val target = p.bufferedPosition.coerceAtLeast(p.currentPosition)
+            displayedBufferedMs = when {
+                displayedBufferedMs <= 0L -> target
+                target >= displayedBufferedMs ->
+                    displayedBufferedMs + maxOf(1L, (target - displayedBufferedMs) * 35 / 100)
+                // Seek করে buffer-এর বাইরে গেলে সাথে সাথে ঠিক জায়গায়
+                target < p.currentPosition -> target
+                else -> displayedBufferedMs
+            }.coerceAtLeast(p.currentPosition)
             seek.secondaryProgress =
-                (p.bufferedPosition.coerceAtLeast(p.currentPosition) * 1000 / p.duration).toInt()
+                (displayedBufferedMs * 1000 / p.duration).toInt().coerceIn(0, 1000)
             if (!seeking) {
                 seek.progress = (p.currentPosition * 1000 / p.duration).toInt()
                 updateTimeLabel(p.currentPosition, p.duration)
@@ -798,17 +826,21 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
         }
         build(container, dialog)
         val scroll = ScrollView(context)
+        scroll.isFillViewport = true
         scroll.addView(container)
         dialog.setCanceledOnTouchOutside(true)
         dialog.setContentView(scroll)
         dialog.setOnDismissListener { scheduleHide() }
-        dialog.show()
+        // Window-এর size/gravity show-এর আগেই ঠিক করা: পরে বদলালে
+        // popup লাফিয়ে উঠে আবার নিচে নেমে থামত (bounce)
         dialog.window?.let { win ->
             val screenW = resources.displayMetrics.widthPixels
             win.setLayout(minOf(screenW, dp(560)), -2)
             win.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
             win.setBackgroundDrawableResource(android.R.color.transparent)
+            win.setWindowAnimations(R.style.BottomSheetAnim)
         }
+        dialog.show()
     }
 
     private fun sheetTitle(parent: LinearLayout, text: String,
@@ -937,7 +969,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
     private fun showSettings() {
         sheet { container, dialog ->
             sheetTitle(container, "Settings", dialog)
-            sheetRow(container, R.drawable.ic_hd, "Quality",
+            sheetRow(container, R.drawable.ic_tune, "Quality",
                 if (autoQuality) "Auto · ${currentQuality?.label ?: "…"}"
                 else currentQuality?.label ?: "…") {
                 dialog.dismiss(); showQuality()
@@ -1230,12 +1262,13 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
     private fun play(q: Quality, keepPosition: Boolean) {
         val p = player ?: return
         currentQuality = q
+        displayedBufferedMs = 0L
         val pos = if (keepPosition) p.currentPosition
             else VideoStore.resumePosition(context, videoId)
         val wasPlaying = if (keepPosition) p.playWhenReady else true
-        val factory = DefaultHttpDataSource.Factory()
-            .setUserAgent(OkDownloader.UA).setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(8_000).setReadTimeoutMs(8_000)
+        // Disk cache-সহ factory: load হওয়া অংশ থেকে যায়, পেছনে seek-এ
+        // আবার network load হয় না
+        val factory = VideoCache.factory(context)
         val vs = ProgressiveMediaSource.Factory(factory)
             .createMediaSource(MediaItem.fromUri(Uri.parse(q.videoUrl)))
         val src = if (q.audioUrl != null) MergingMediaSource(
@@ -1256,6 +1289,7 @@ class NativePlayerView(private val activity: Activity) : FrameLayout(activity) {
     /** Downloaded video offline play (private storage-এর file থেকে) */
     private fun playLocal(d: DownloadedVideo, keepPosition: Boolean) {
         val p = player ?: return
+        displayedBufferedMs = 0L
         qualities = listOf(Quality("${d.height}p", d.height, "", null))
         currentQuality = qualities.first()
         if (titleText.text.isNullOrBlank() && d.title.isNotBlank())
