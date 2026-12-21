@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Extract MedAtlas v5.3 source zip
+      - name: Extract MedAtlas v5.4 source zip
         run: |
           ls -lh MedAtlas-Android-v3.zip
           rm -rf /tmp/medatlas-src && mkdir -p /tmp/medatlas-src
@@ -26,8 +26,8 @@ jobs:
           find app/src/main/res -name '*.xml' -exec sed -i 's|@android:anim/accelerate_cubic|@android:interpolator/accelerate_decelerate|g; s|@android:anim/decelerate_quint|@android:interpolator/accelerate_decelerate|g; s|@android:interpolator/accelerate_cubic|@android:interpolator/accelerate_decelerate|g; s|@android:interpolator/decelerate_quint|@android:interpolator/accelerate_decelerate|g' {} +
           grep -R "interpolator" app/src/main/res/anim || true
           grep -E "versionCode|versionName" app/build.gradle.kts
-          grep -q 'versionName = "5.3"' app/build.gradle.kts
-          grep -Eq 'versionCode = 26' app/build.gradle.kts
+          grep -q 'versionName = "5.4"' app/build.gradle.kts
+          grep -Eq 'versionCode = 27' app/build.gradle.kts
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -45,8 +45,8 @@ jobs:
           AAPT=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name aapt -type f 2>/dev/null | sort | tail -n 1)
           if [ -n "$AAPT" ]; then
             "$AAPT" dump badging MedAtlas.apk | head -n 5
-            "$AAPT" dump badging MedAtlas.apk | grep -q "versionName='5.3'"
-            "$AAPT" dump badging MedAtlas.apk | grep -q "versionCode='26'"
+            "$AAPT" dump badging MedAtlas.apk | grep -q "versionName='5.4'"
+            "$AAPT" dump badging MedAtlas.apk | grep -q "versionCode='27'"
           else
             echo "aapt not found; version verified from app/build.gradle.kts"
           fi
@@ -58,6 +58,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-latest
-          name: MedAtlas Android App v5.3
-          body: "MedAtlas Android v5.3 (versionCode 26). APK download and install."
+          name: MedAtlas Android App v5.4
+          body: "MedAtlas Android v5.4 (versionCode 27). APK download and install."
           files: MedAtlas.apk
