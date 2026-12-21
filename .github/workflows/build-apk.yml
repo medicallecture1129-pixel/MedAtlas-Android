@@ -23,7 +23,7 @@ jobs:
           echo "Source root: $SRC"
           ls -la "$SRC"
           cp -a "$SRC"/. ./
-          find app/src/main/res -name '*.xml' -exec sed -i 's|@android:anim/accelerate_cubic|@android:interpolator/accelerate_decelerate|g; s|@android:anim/decelerate_quint|@android:interpolator/decelerate|g; s|@android:interpolator/accelerate_cubic|@android:interpolator/accelerate_decelerate|g; s|@android:interpolator/decelerate_quint|@android:interpolator/decelerate|g' {} +
+          find app/src/main/res -name '*.xml' -exec sed -i 's|@android:anim/accelerate_cubic|@android:interpolator/accelerate_decelerate|g; s|@android:anim/decelerate_quint|@android:interpolator/accelerate_decelerate|g; s|@android:interpolator/accelerate_cubic|@android:interpolator/accelerate_decelerate|g; s|@android:interpolator/decelerate_quint|@android:interpolator/accelerate_decelerate|g' {} +
           grep -R "interpolator" app/src/main/res/anim || true
           grep -E "versionCode|versionName" app/build.gradle.kts
           grep -q 'versionName = "5.3"' app/build.gradle.kts
