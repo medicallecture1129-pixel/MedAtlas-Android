@@ -46,7 +46,7 @@ jobs:
           if [ -n "$AAPT" ]; then
             "$AAPT" dump badging MedAtlas.apk | head -n 5
             "$AAPT" dump badging MedAtlas.apk | grep -q "versionName='5.16'"
-            "$AAPT" dump badging MedAtlas.apk | grep -q "versionCode='38'"
+            "$AAPT" dump badging MedAtlas.apk | grep -q "versionCode='39'"
           else
             echo "aapt not found; version verified from app/build.gradle.kts"
           fi
