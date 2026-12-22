@@ -24,7 +24,7 @@ jobs:
           ls -la "$SRC"
           cp -a "$SRC"/. ./ && F=$(find app -name DownloadManager.kt | head -n 1) && sed -n '159p' "$F" && python3 -c "import pathlib; p=list(pathlib.Path('app').rglob('DownloadManager.kt'))[0]; t=p.read_text(); t=t.replace('('+chr(92)+'d+)','('+chr(92)*2+'d+)'); p.write_text(t)" # 's/(?<!\)\(?![tbnr'\''"\$u])/\\/g if $.==159' "$F" && sed -n '159p' "$F"
           find app/src/main/res -name '*.xml' -exec sed -i 's|@android:anim/accelerate_cubic|@android:interpolator/accelerate_decelerate|g; s|@android:anim/decelerate_quint|@android:interpolator/accelerate_decelerate|g; s|@android:interpolator/accelerate_cubic|@android:interpolator/accelerate_decelerate|g; s|@android:interpolator/decelerate_quint|@android:interpolator/accelerate_decelerate|g' {} +
-          grep -R "interpolator" app/src/main/res/anim || true
+          grep -R "interpolator" app/src/main/res/anim || true; find app -name NativePlayerView.kt -exec sed -i 's/marginBottom/bottomMargin/g' {} +; grep -n bottomMargin $(find app -name NativePlayerView.kt | head -n 1)
           grep -E "versionCode|versionName" app/build.gradle.kts
           grep -q 'versionName = "5.15"' app/build.gradle.kts
           grep -Eq 'versionCode = 38' app/build.gradle.kts
