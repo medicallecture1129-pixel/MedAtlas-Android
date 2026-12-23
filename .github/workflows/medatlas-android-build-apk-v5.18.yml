@@ -1,0 +1,63 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract MedAtlas v5.18 source zip
+        run: |
+          ls -lh medatlas-android-v5.18-source.zip
+          rm -rf /tmp/medatlas-src && mkdir -p /tmp/medatlas-src
+          unzip -q -o medatlas-android-v5.18-source.zip -d /tmp/medatlas-src
+          SRC=/tmp/medatlas-src
+          if [ ! -f "$SRC/settings.gradle.kts" ] && [ ! -f "$SRC/settings.gradle" ]; then
+            inner=$(find "$SRC" -maxdepth 3 -name "settings.gradle*" | head -n 1)
+            if [ -n "$inner" ]; then SRC=$(dirname "$inner"); fi
+          fi
+          echo "Source root: $SRC"
+          ls -la "$SRC"
+          cp -a "$SRC"/. ./ && F=$(find app -name DownloadManager.kt | head -n 1) && sed -n '159p' "$F" && python3 -c "import pathlib; p=list(pathlib.Path('app').rglob('DownloadManager.kt'))[0]; t=p.read_text(); t=t.replace('('+chr(92)+'d+)','('+chr(92)*2+'d+)'); p.write_text(t)" # 's/(?<!\)\(?![tbnr'\''"\$u])/\\/g if $.==159' "$F" && sed -n '159p' "$F"
+          find app/src/main/res -name '*.xml' -exec sed -i 's|@android:anim/accelerate_cubic|@android:interpolator/accelerate_decelerate|g; s|@android:anim/decelerate_quint|@android:interpolator/accelerate_decelerate|g; s|@android:interpolator/accelerate_cubic|@android:interpolator/accelerate_decelerate|g; s|@android:interpolator/decelerate_quint|@android:interpolator/accelerate_decelerate|g' {} +
+          grep -R "interpolator" app/src/main/res/anim || true; find app -name NativePlayerView.kt -exec sed -i 's/marginBottom/bottomMargin/g' {} +; grep -n bottomMargin $(find app -name NativePlayerView.kt | head -n 1)
+          grep -E "versionCode|versionName" app/build.gradle.kts
+          grep -q 'versionName = "5.18"' app/build.gradle.kts
+          grep -Eq 'versionCode = 41' app/build.gradle.kts
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Build debug APK
+        run: gradle assembleDebug --stacktrace
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk MedAtlas.apk
+      - name: Verify APK version
+        run: |
+          ls -lh MedAtlas.apk
+          AAPT=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name aapt -type f 2>/dev/null | sort | tail -n 1)
+          if [ -n "$AAPT" ]; then
+            "$AAPT" dump badging MedAtlas.apk | head -n 5
+            "$AAPT" dump badging MedAtlas.apk | grep -q "versionName='5.18'"
+            "$AAPT" dump badging MedAtlas.apk | grep -q "versionCode='41'"
+          else
+            echo "aapt not found; version verified from app/build.gradle.kts"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MedAtlas
+          path: MedAtlas.apk
+      - name: Publish release (apk-latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-latest
+          name: MedAtlas Android App v5.18
+          body: "MedAtlas Android v5.18 (versionCode 41). APK download and install."
+          files: MedAtlas.apk
